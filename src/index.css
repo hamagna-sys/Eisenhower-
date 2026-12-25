@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+:root {
+  /* Paper & Ink Surfaces */
+  --bg-paper: #F5F1E6;          /* Main dossier & chrome background */
+  --bg-card: #FAF7F0;           /* Elevated rows & tabs */
+  --bg-map-sea: #D8E2E8;        /* Pale cartographic Channel / Atlantic */
+  --bg-map-land: #ECE6D5;       /* Clean parchment base terrain */
+  --ink-primary: #1F2326;       /* Crisp borders, primary headings */
+  --ink-secondary: #545B61;     /* Labels, hex coords, metadata */
+  --border-hairline: #C9C2B0;   /* Subtle table dividers */
+
+  /* Editorial Military Accents */
+  --accent-crimson: #9E2A2B;    /* Active tab underline, END TURN, alert badges */
+  --accent-navy: #1C355E;       /* Allied selection highlight, US counters */
+  --accent-uk: #2B4C7E;         /* UK/Commonwealth badge tint */
+  --accent-axis: #2E3236;       /* OB West counters */
+  --status-good: #2E6B3E;       /* Supplied / Operational */
+  --status-warn: #C47F17;       /* Low Fuel / Caution */
+  --status-crit: #B22222;       /* Out of Supply / Pocketed */
+
+  /* Typography */
+  --font-display: 'Oswald', 'Barlow Condensed', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+@theme inline {
+  --color-paper: var(--bg-paper);
+  --color-card: var(--bg-card);
+  --color-map-sea: var(--bg-map-sea);
+  --color-map-land: var(--bg-map-land);
+  --color-ink-primary: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-border-hairline: var(--border-hairline);
+  --color-accent-crimson: var(--accent-crimson);
+  --color-accent-navy: var(--accent-navy);
+  --color-accent-uk: var(--accent-uk);
+  --color-accent-axis: var(--accent-axis);
+  --color-status-good: var(--status-good);
+  --color-status-warn: var(--status-warn);
+  --color-status-crit: var(--status-crit);
+  --font-display: 'Oswald', 'Barlow Condensed', system-ui, sans-serif;
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-map-land);
+    color: var(--ink-primary);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overflow-x: hidden;
+  }
+
+  #root {
+    min-height: 100dvh;
+    width: 100%;
+    overflow-x: hidden;
+  }
+}
