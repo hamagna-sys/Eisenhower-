@@ -823,10 +823,10 @@ const BASELINE_AXIS_TURN1_PLACEMENTS: readonly AxisCorpsPlacement[] = [
   },
   {
     corpsId: 'corps_iv_lw',
-    hq: { col: 9, row: 28 },
+    hq: { col: 8, row: 27 },
     divs: [
       { divId: 'div_159_inf_de', coord: { col: 7, row: 26 } },
-      { divId: 'div_11_pz_de', coord: { col: 10, row: 29 } },
+      { divId: 'div_11_pz_de', coord: { col: 9, row: 27 } },
     ],
   },
 ] as const;
@@ -1066,6 +1066,12 @@ function cloneWave(wave: ReinforcementWave): ReinforcementWave {
   return {
     ...wave,
     spawnAnchor: { ...wave.spawnAnchor },
+    ...(wave.captureHexes !== undefined
+      ? { captureHexes: wave.captureHexes.map((h) => ({ ...h })) }
+      : {}),
+    ...(wave.portOverrides !== undefined
+      ? { portOverrides: wave.portOverrides.map((p) => ({ ...p })) }
+      : {}),
     corps: wave.corps.map(cloneCorps),
     ...(wave.attachDivisions !== undefined
       ? {
@@ -1084,7 +1090,31 @@ function cloneWave(wave: ReinforcementWave): ReinforcementWave {
   };
 }
 
-const CANONICAL_AXIS_WAVES: readonly ReinforcementWave[] = buildCanonicalAxisReinforcementWaves();
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (!Object.isFrozen(value)) {
+    Object.freeze(value);
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    const nested = (value as Record<string, unknown>)[key];
+    if (nested !== null && typeof nested === 'object' && !Object.isFrozen(nested)) {
+      deepFreeze(nested);
+    }
+  }
+  return value;
+}
+
+deepFreeze(AXIS_THEATER_AND_ARMY_GROUPS);
+deepFreeze(AXIS_TEMPLATE_IDS);
+deepFreeze(AXIS_DIVISION_TEMPLATES);
+deepFreeze(AXIS_CORPS_ROSTER);
+deepFreeze(AXIS_NAMED_DIVISION_ROSTER);
+
+const CANONICAL_AXIS_WAVES: readonly ReinforcementWave[] = deepFreeze(
+  buildCanonicalAxisReinforcementWaves(),
+);
 
 export const AXIS_REINFORCEMENT_WAVES: readonly ReinforcementWave[] = CANONICAL_AXIS_WAVES;
 

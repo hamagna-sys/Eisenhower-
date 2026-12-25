@@ -19,6 +19,22 @@ import type {
 
 export { ANTWERP_HEX, MAP_COLS, MAP_HEX_COUNT, MAP_ROWS, SCHELDT_ESTUARY_HEXES };
 
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (!Object.isFrozen(value)) {
+    Object.freeze(value);
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    const nested = (value as Record<string, unknown>)[key];
+    if (nested !== null && typeof nested === 'object' && !Object.isFrozen(nested)) {
+      deepFreeze(nested);
+    }
+  }
+  return value;
+}
+
 export type HexTuple = readonly [number, number];
 export type RiverHexPair = readonly [HexTuple, HexTuple];
 
@@ -57,7 +73,7 @@ const ASCII_TO_TERRAIN: Readonly<Record<string, TerrainType>> = {
   '#': 'border_neutral',
 };
 
-// Exact 38-row x 30-col declarative Western Front terrain mask (1,140 hexes; 576 passable land hexes)
+// Exact 38-row x 30-col declarative Western Front terrain mask (1,140 hexes; 578 passable land hexes)
 const TERRAIN_ROWS: readonly string[] = [
   '~############~~~~~~~~~~~~~~###', // 00
   '~############~~~~~~~~~~~~~~###', // 01
@@ -71,8 +87,8 @@ const TERRAIN_ROWS: readonly string[] = [
   '~~~~~~~~~~~~...........W......', // 09
   '~~~~~~~~~~~........U...W......', // 10
   '~~~~~~~U~~............UWU.....', // 11
-  '~~~~~~~b............ffWr......', // 12
-  '~~~~~~~bbUb.........fUfWr.....', // 13
+  '~~~~~~bb............ffWW......', // 12
+  '~~~~~~bbbUb.........fUfWr.....', // 13
   '~~~~~..bbbb.........fffWr.....', // 14
   '~~~bbbbbb....U.......f.Wr.U...', // 15
   '~~Ubbbbbb.............UW......', // 16
@@ -99,7 +115,7 @@ const TERRAIN_ROWS: readonly string[] = [
   '##############~~~~~~~~~#######', // 37
 ] as const;
 
-export const CITY_ANCHORS: readonly CityAnchorDef[] = [
+export const CITY_ANCHORS: readonly CityAnchorDef[] = deepFreeze([
   { name: 'Brest', col: 2, row: 16, country: 'France', portCapacity: 20, vpValue: 0, fortLevel: 1 },
   {
     name: 'Quiberon / Lorient',
@@ -279,39 +295,60 @@ export const CITY_ANCHORS: readonly CityAnchorDef[] = [
     fortLevel: 0,
     supplySource: 'axis',
   },
-] as const;
+] as const);
 
-// All 36 Rhine pairs (Lower Rhine past Arnhem + Main Rhine past Ruhr, Cologne/Bonn, Remagen, Mainz, Upper Rhine)
-export const RHINE_RIVER_PAIRS: readonly RiverHexPair[] = [
-  // Lower Rhine (E-W)
+// Exact 41 airtight Rhine pairs forming a single continuous hex-edge cut matching isEastOfRhine
+// (Lower Rhine past Arnhem -> Wesel/Ruhr -> Cologne/Bonn -> Remagen -> Koblenz -> Mainz -> Swiss border)
+export const RHINE_RIVER_PAIRS: readonly RiverHexPair[] = deepFreeze([
+  // Lower Rhine (North Sea mouth past Arnhem to Wesel)
   [
-    [20, 5],
     [20, 6],
+    [20, 5],
   ],
   [
+    [20, 6],
     [21, 5],
+  ],
+  [
     [21, 6],
+    [21, 5],
   ],
   [
+    [22, 6],
+    [21, 5],
+  ],
+  [
+    [22, 6],
     [22, 5],
-    [22, 6],
   ],
   [
-    [23, 6],
     [22, 6],
+    [23, 5],
   ],
   [
+    [22, 6],
     [23, 6],
+  ],
+  [
+    [22, 7],
+    [23, 6],
+  ],
+  [
     [23, 7],
+    [23, 6],
+  ],
+  [
+    [23, 7],
+    [24, 7],
   ],
   // Main Rhine (N-S, West Bank col 24 <-> East Bank col 25)
   [
+    [24, 8],
     [24, 7],
-    [23, 7],
   ],
   [
-    [24, 7],
     [24, 8],
+    [25, 7],
   ],
   [
     [24, 8],
@@ -366,8 +403,8 @@ export const RHINE_RIVER_PAIRS: readonly RiverHexPair[] = [
     [25, 14],
   ],
   [
+    [24, 15],
     [25, 14],
-    [25, 15],
   ],
   [
     [24, 15],
@@ -429,10 +466,11 @@ export const RHINE_RIVER_PAIRS: readonly RiverHexPair[] = [
     [24, 22],
     [25, 22],
   ],
-] as const;
+] as const);
 
-export const RIVER_NETWORKS: Readonly<Record<RiverName, readonly RiverHexPair[]>> = {
+export const RIVER_NETWORKS: Readonly<Record<RiverName, readonly RiverHexPair[]>> = deepFreeze({
   rhine: RHINE_RIVER_PAIRS,
+  // Continuous 17-pair Seine polyline (Le Havre -> Rouen -> Paris -> Upper Seine)
   seine: [
     [
       [10, 12],
@@ -447,16 +485,24 @@ export const RIVER_NETWORKS: Readonly<Record<RiverName, readonly RiverHexPair[]>
       [11, 13],
     ],
     [
+      [12, 13],
       [11, 13],
-      [12, 14],
     ],
     [
       [12, 13],
       [12, 14],
     ],
     [
+      [13, 13],
       [12, 14],
+    ],
+    [
       [13, 14],
+      [12, 14],
+    ],
+    [
+      [13, 14],
+      [12, 15],
     ],
     [
       [13, 14],
@@ -480,13 +526,22 @@ export const RIVER_NETWORKS: Readonly<Record<RiverName, readonly RiverHexPair[]>
     ],
     [
       [15, 16],
+      [14, 17],
+    ],
+    [
+      [15, 16],
       [15, 17],
     ],
     [
       [16, 17],
       [15, 17],
     ],
+    [
+      [16, 17],
+      [16, 18],
+    ],
   ],
+  // Continuous 21-pair Loire polyline (St-Nazaire -> Tours -> Orleans -> Nevers)
   loire: [
     [
       [5, 20],
@@ -533,8 +588,8 @@ export const RIVER_NETWORKS: Readonly<Record<RiverName, readonly RiverHexPair[]>
       [10, 21],
     ],
     [
-      [11, 19],
       [10, 20],
+      [11, 20],
     ],
     [
       [11, 19],
@@ -565,8 +620,12 @@ export const RIVER_NETWORKS: Readonly<Record<RiverName, readonly RiverHexPair[]>
       [14, 21],
     ],
     [
-      [15, 21],
+      [15, 20],
       [14, 21],
+    ],
+    [
+      [15, 20],
+      [15, 21],
     ],
   ],
   rhone: [
@@ -729,6 +788,7 @@ export const RIVER_NETWORKS: Readonly<Record<RiverName, readonly RiverHexPair[]>
       [21, 7],
     ],
   ],
+  // Continuous 16-pair Moselle polyline (Vosges -> Metz -> Trier -> Koblenz Rhine confluence)
   moselle: [
     [
       [22, 19],
@@ -775,17 +835,29 @@ export const RIVER_NETWORKS: Readonly<Record<RiverName, readonly RiverHexPair[]>
       [23, 14],
     ],
     [
+      [22, 14],
       [23, 13],
-      [23, 14],
     ],
     [
+      [22, 13],
       [23, 13],
+    ],
+    [
+      [23, 12],
+      [23, 13],
+    ],
+    [
+      [23, 12],
+      [24, 13],
+    ],
+    [
+      [24, 12],
       [24, 13],
     ],
   ],
-} as const;
+} as const);
 
-export const RAIL_CORRIDORS: readonly (readonly HexTuple[])[] = [
+export const RAIL_CORRIDORS: readonly (readonly HexTuple[])[] = deepFreeze([
   // 1. Normandy Trunk: Cherbourg -> Caen -> Paris
   [
     [7, 11],
@@ -897,9 +969,9 @@ export const RAIL_CORRIDORS: readonly (readonly HexTuple[])[] = [
     [21, 13],
     [22, 16],
   ],
-] as const;
+] as const);
 
-export const ROAD_ONLY_CORRIDORS: readonly (readonly HexTuple[])[] = [
+export const ROAD_ONLY_CORRIDORS: readonly (readonly HexTuple[])[] = deepFreeze([
   // Beachhead feeders
   [
     [12, 9],
@@ -919,6 +991,15 @@ export const ROAD_ONLY_CORRIDORS: readonly (readonly HexTuple[])[] = [
     [8, 13],
     [9, 13],
     [10, 13],
+  ],
+  // Western Cotentin coastal road (Cherbourg -> La Haye-du-Puits -> Coutances -> Avranches -> Brittany trunk)
+  [
+    [7, 11],
+    [6, 12],
+    [6, 13],
+    [6, 14],
+    [7, 14],
+    [7, 16],
   ],
   // Scheldt coastal road
   [
@@ -943,13 +1024,13 @@ export const ROAD_ONLY_CORRIDORS: readonly (readonly HexTuple[])[] = [
     [24, 19],
     [26, 20],
   ],
-] as const;
+] as const);
 
-export const SECTOR_ANCHORS: readonly SectorAnchor[] = [
+export const SECTOR_ANCHORS: readonly SectorAnchor[] = deepFreeze([
   { id: 'NORTH', label: 'North (Benelux / Ruhr)', coord: { col: 19, row: 9 } },
   { id: 'CENTER', label: 'Center (France / Lorraine)', coord: { col: 15, row: 15 } },
   { id: 'SOUTH', label: 'South (Rhone / Dragoon)', coord: { col: 18, row: 28 } },
-] as const;
+] as const);
 
 // ---------------------------------------------------------------------------
 // Internal Odd-q Geometry & Deterministic Map Builders (No Layer 1 Imports)
@@ -1039,11 +1120,17 @@ export function isEastOfRhine(col: number, row: number): boolean {
   if (!isPassable(getMaskTerrain(col, row))) {
     return false;
   }
-  if (row >= 7 && row <= 25) {
-    return col >= 25;
+  if (row <= 5) {
+    return true;
   }
-  if (row <= 6) {
+  if (row === 6) {
+    return col >= 23;
+  }
+  if (row === 7) {
     return col >= 24;
+  }
+  if (row >= 8 && row <= 25) {
+    return col >= 25;
   }
   return false;
 }
@@ -1281,7 +1368,7 @@ function cloneHexTile(tile: HexTile): HexTile {
   };
 }
 
-const CANONICAL_WESTERN_FRONT_HEXES: readonly HexTile[] = buildCanonicalMapTiles();
+const CANONICAL_WESTERN_FRONT_HEXES: readonly HexTile[] = deepFreeze(buildCanonicalMapTiles());
 
 export const WESTERN_FRONT_HEXES: readonly HexTile[] = CANONICAL_WESTERN_FRONT_HEXES;
 

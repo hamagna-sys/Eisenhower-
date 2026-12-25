@@ -11,19 +11,35 @@ import type {
   StaffSlotKey,
 } from '../engine/types.ts';
 
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (!Object.isFrozen(value)) {
+    Object.freeze(value);
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    const nested = (value as Record<string, unknown>)[key];
+    if (nested !== null && typeof nested === 'object' && !Object.isFrozen(nested)) {
+      deepFreeze(nested);
+    }
+  }
+  return value;
+}
+
 export const STAFF_SWAP_QUARTER_TURNS = 12 as const;
 export const STAFF_SWAP_WASHINGTON_TRUST_COST = 15 as const;
 
-export const STAFF_SLOTS: readonly StaffSlotKey[] = [
+export const STAFF_SLOTS: readonly StaffSlotKey[] = deepFreeze([
   'cos',
   'g1_personnel',
   'g2_intel',
   'g3_ops',
   'g4_logistics',
   'g5_civilAffairs',
-] as const;
+] as const);
 
-export const STAFF_ROSTER: readonly StaffOfficerDef[] = [
+export const STAFF_ROSTER: readonly StaffOfficerDef[] = deepFreeze([
   // Chief of Staff (CoS)
   {
     id: 'cos_bedell_smith',
@@ -34,7 +50,7 @@ export const STAFF_ROSTER: readonly StaffOfficerDef[] = [
     portraitId: 'bedell_smith',
     historicalDefault: true,
     buffSummary:
-      '+5 starting Trust (all factions); -20% division transfer fatigue; zero HQ drift on Commander Flight turns.',
+      'Stronger initial coalition goodwill across all commands; -20% division transfer fatigue; zero HQ friction drift on Commander Flight turns.',
     nerfSummary: '-5% Assault attack bonus.',
     modifiers: {
       startingTrustDelta: 5,
@@ -53,7 +69,7 @@ export const STAFF_ROSTER: readonly StaffOfficerDef[] = [
     historicalDefault: false,
     buffSummary: '+10% Assault attack bonus across US Corps.',
     nerfSummary:
-      'Montgomery Trust decays 2x faster when starved; -2 unvisited-commander trust drift on Commander Flight turns.',
+      "Montgomery's patience erodes sharply when starved; unvisited commanders chafe on Commander Flight turns.",
     modifiers: {
       usAssaultAttackMod: 0.1,
       montyStarvedDecayMult: 2.0,
@@ -201,7 +217,7 @@ export const STAFF_ROSTER: readonly StaffOfficerDef[] = [
     portraitId: 'grasett',
     historicalDefault: true,
     buffSummary:
-      '+50% faster liberated rail repair; +5 Trust upon liberating Paris or Brussels.',
+      '+50% faster liberated rail repair; strengthens coalition standing upon liberating Paris or Brussels.',
     nerfSummary: '-5% fuel reserve (civilian relief trucks).',
     modifiers: {
       railRepairMult: 1.5,
@@ -219,17 +235,17 @@ export const STAFF_ROSTER: readonly StaffOfficerDef[] = [
     historicalDefault: false,
     buffSummary: '+10% port and rail throughput in rear areas.',
     nerfSummary:
-      'Lower liberated-zone stability (-10); -10 Washington Trust if major cities suffer heavy attrition.',
+      "Lower liberated-zone stability (-10); heavy urban attrition strains Washington's confidence.",
     modifiers: {
       rearThroughputMult: 1.1,
       stabilityPenalty: -10,
       urbanAttritionTrustHit: -10,
     },
   },
-] as const;
+] as const);
 
 // All 33 Commander Portrait IDs matching docs/00 Sec 2 (5 Allied 3x2 sheets + 1 Axis 3x1 strip)
-export const COMMANDER_PORTRAIT_IDS: readonly CommanderPortraitId[] = [
+export const COMMANDER_PORTRAIT_IDS: readonly CommanderPortraitId[] = deepFreeze([
   // Sheet 1
   'eisenhower',
   'bradley',
@@ -269,25 +285,26 @@ export const COMMANDER_PORTRAIT_IDS: readonly CommanderPortraitId[] = [
   'von_rundstedt',
   'model',
   'ob_west_hq',
-] as const;
+] as const);
 
 // All 14 Reactive Teleprinter Dispatch sender portraits (docs/03 Sec 3)
-export const DISPATCH_SENDER_PORTRAITS: Readonly<Record<DispatchId, CommanderPortraitId>> = {
-  monty_fuel_low: 'montgomery',
-  patton_fuel_low: 'patton',
-  bradley_transfer: 'bradley',
-  air_barons_protest: 'harris',
-  washington_slow: 'marshall',
-  de_gaulle_paris: 'de_gaulle',
-  shell_ration: 'jch_lee',
-  winter_alert: 'jch_lee',
-  infantry_shortage: 'bedell_smith',
-  mulberry_storm: 'ramsay',
-  ultra_panzer_buildup: 'k_strong',
-  bodenplatte_strike: 'leigh_mallory',
-  westwall_alert: 'k_strong',
-  final_push_berlin: 'marshall',
-} as const;
+export const DISPATCH_SENDER_PORTRAITS: Readonly<Record<DispatchId, CommanderPortraitId>> =
+  deepFreeze({
+    monty_fuel_low: 'montgomery',
+    patton_fuel_low: 'patton',
+    bradley_transfer: 'bradley',
+    air_barons_protest: 'harris',
+    washington_slow: 'marshall',
+    de_gaulle_paris: 'de_gaulle',
+    shell_ration: 'jch_lee',
+    winter_alert: 'jch_lee',
+    infantry_shortage: 'bedell_smith',
+    mulberry_storm: 'ramsay',
+    ultra_panzer_buildup: 'k_strong',
+    bodenplatte_strike: 'leigh_mallory',
+    westwall_alert: 'k_strong',
+    final_push_berlin: 'marshall',
+  } as const);
 
 export function getStaffOptionsForSlot(slot: StaffSlotKey): readonly StaffOfficerDef[] {
   return STAFF_ROSTER.filter((officer) => officer.slot === slot);
@@ -298,11 +315,17 @@ export function getStaffOfficer(slot: StaffSlotKey, id: StaffOptionId): StaffOff
 }
 
 export function isValidStaffSelection(selection: unknown): selection is StaffSelection {
-  if (typeof selection !== 'object' || selection === null) {
+  if (typeof selection !== 'object' || selection === null || Array.isArray(selection)) {
     return false;
   }
-  const candidate = selection as Partial<Record<StaffSlotKey, unknown>>;
+  const candidate = selection as Record<string, unknown>;
+  if (Object.keys(candidate).length !== STAFF_SLOTS.length) {
+    return false;
+  }
   for (const slot of STAFF_SLOTS) {
+    if (!Object.prototype.hasOwnProperty.call(candidate, slot)) {
+      return false;
+    }
     const chosenId = candidate[slot];
     if (typeof chosenId !== 'string') {
       return false;

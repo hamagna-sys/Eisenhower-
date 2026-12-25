@@ -167,5 +167,19 @@ describe('src/data/insignias.ts — 94-entry insignia catalog, bijection & store
         `insignias.ts contains prohibited Unicode U+${cp.toString(16).toUpperCase()}`,
       );
     }
+
+    // Deep-freeze assertions on exported insignia constants
+    assert.equal(Object.isFrozen(INSIGNIA_CATALOG), true);
+    assert.equal(Object.isFrozen(INSIGNIA_CATALOG[0]), true);
+    assert.equal(Object.isFrozen(INSIGNIA_BY_ID), true);
+    assert.equal(Object.isFrozen(INSIGNIA_BY_ID.ag_shaef), true);
+    assert.throws(() => {
+      const entry = INSIGNIA_CATALOG[0] as unknown as { bgColor: string };
+      entry.bgColor = '#000000';
+    }, TypeError);
+    assert.throws(() => {
+      const map = INSIGNIA_BY_ID as unknown as Record<string, unknown>;
+      map.injected = {};
+    }, TypeError);
   });
 });

@@ -883,6 +883,36 @@ function cloneCorps(corps: Corps): Corps {
   };
 }
 
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (!Object.isFrozen(value)) {
+    Object.freeze(value);
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    const nested = (value as Record<string, unknown>)[key];
+    if (nested !== null && typeof nested === 'object' && !Object.isFrozen(nested)) {
+      deepFreeze(nested);
+    }
+  }
+  return value;
+}
+
+deepFreeze(ALLIED_THEATER_AND_ARMY_GROUPS);
+deepFreeze(LAUNCH_DATE_MODIFIERS);
+deepFreeze(ALLIED_CORPS_ROSTER);
+deepFreeze(ALLIED_DIVISION_ROSTER);
+
+interface NorthernWaveSlotCoords {
+  readonly spawnAnchor: HexCoord;
+  readonly westHq: HexCoord;
+  readonly westOverflow: HexCoord;
+  readonly centerHq: HexCoord;
+  readonly eastHq: HexCoord;
+  readonly eastOverflow: HexCoord;
+}
+
 interface Turn1LandingTemplate {
   readonly landingSite: LandingSite;
   readonly label: string;
@@ -894,6 +924,7 @@ interface Turn1LandingTemplate {
   readonly earlyFuelMult: number;
   readonly earlyFuelTurns: number;
   readonly airWingsPenaltyTurns: number;
+  readonly northernWaveSlots: NorthernWaveSlotCoords;
   readonly corpsPlacements: readonly {
     readonly corpsId: string;
     readonly hq: HexCoord;
@@ -901,7 +932,7 @@ interface Turn1LandingTemplate {
   }[];
 }
 
-const TURN1_LANDING_TEMPLATES: Readonly<Record<LandingSite, Turn1LandingTemplate>> = {
+const TURN1_LANDING_TEMPLATES: Readonly<Record<LandingSite, Turn1LandingTemplate>> = deepFreeze({
   normandy: {
     landingSite: 'normandy',
     label: 'Normandy (Historical)',
@@ -925,6 +956,14 @@ const TURN1_LANDING_TEMPLATES: Readonly<Record<LandingSite, Turn1LandingTemplate
     earlyFuelMult: 1.0,
     earlyFuelTurns: 0,
     airWingsPenaltyTurns: 0,
+    northernWaveSlots: {
+      spawnAnchor: { col: 9, row: 13 },
+      westHq: { col: 8, row: 12 },
+      westOverflow: { col: 8, row: 13 },
+      centerHq: { col: 9, row: 12 },
+      eastHq: { col: 9, row: 13 },
+      eastOverflow: { col: 10, row: 13 },
+    },
     corpsPlacements: [
       {
         corpsId: 'corps_vii_us',
@@ -980,6 +1019,14 @@ const TURN1_LANDING_TEMPLATES: Readonly<Record<LandingSite, Turn1LandingTemplate
     earlyFuelMult: 1.0,
     earlyFuelTurns: 0,
     airWingsPenaltyTurns: 0,
+    northernWaveSlots: {
+      spawnAnchor: { col: 14, row: 8 },
+      westHq: { col: 13, row: 8 },
+      westOverflow: { col: 12, row: 9 },
+      centerHq: { col: 13, row: 9 },
+      eastHq: { col: 14, row: 8 },
+      eastOverflow: { col: 15, row: 8 },
+    },
     corpsPlacements: [
       {
         corpsId: 'corps_vii_us',
@@ -1035,6 +1082,14 @@ const TURN1_LANDING_TEMPLATES: Readonly<Record<LandingSite, Turn1LandingTemplate
     earlyFuelMult: 1.2,
     earlyFuelTurns: 6,
     airWingsPenaltyTurns: 0,
+    northernWaveSlots: {
+      spawnAnchor: { col: 4, row: 19 },
+      westHq: { col: 3, row: 18 },
+      westOverflow: { col: 3, row: 17 },
+      centerHq: { col: 4, row: 18 },
+      eastHq: { col: 4, row: 19 },
+      eastOverflow: { col: 5, row: 19 },
+    },
     corpsPlacements: [
       {
         corpsId: 'corps_vii_us',
@@ -1090,6 +1145,14 @@ const TURN1_LANDING_TEMPLATES: Readonly<Record<LandingSite, Turn1LandingTemplate
     earlyFuelMult: 1.0,
     earlyFuelTurns: 0,
     airWingsPenaltyTurns: 2,
+    northernWaveSlots: {
+      spawnAnchor: { col: 17, row: 7 },
+      westHq: { col: 16, row: 7 },
+      westOverflow: { col: 15, row: 7 },
+      centerHq: { col: 16, row: 8 },
+      eastHq: { col: 17, row: 7 },
+      eastOverflow: { col: 17, row: 8 },
+    },
     corpsPlacements: [
       {
         corpsId: 'corps_vii_us',
@@ -1124,7 +1187,7 @@ const TURN1_LANDING_TEMPLATES: Readonly<Record<LandingSite, Turn1LandingTemplate
       },
     ],
   },
-} as const;
+} as const);
 
 export function buildAlliedTurn1Corps(site: LandingSite, launchDate?: LaunchDate): Corps[] {
   const tpl = TURN1_LANDING_TEMPLATES[site];
@@ -1148,7 +1211,14 @@ export function buildAlliedTurn1Corps(site: LandingSite, launchDate?: LaunchDate
   );
 }
 
-function buildLandingSpec(site: LandingSite): AlliedLandingDeployment {
+/**
+ * Returns a fresh, mutable Allied landing deployment snapshot for the requested Turn 0 site
+ * with optional launch-date fatigue applied to Turn 1 Allied divisions.
+ */
+export function buildAlliedLandingDeployment(
+  site: LandingSite,
+  launchDate?: LaunchDate,
+): AlliedLandingDeployment {
   const tpl = TURN1_LANDING_TEMPLATES[site];
   return {
     landingSite: tpl.landingSite,
@@ -1156,7 +1226,7 @@ function buildLandingSpec(site: LandingSite): AlliedLandingDeployment {
     anchorHexes: tpl.anchorHexes.map((h) => ({ ...h })),
     beachheadHexes: tpl.beachheadHexes.map((h) => ({ ...h })),
     portOverrides: tpl.portOverrides.map((p) => ({ ...p })),
-    alliedTurn1Corps: buildAlliedTurn1Corps(site),
+    alliedTurn1Corps: buildAlliedTurn1Corps(site, launchDate),
     alliedStartingStrength: tpl.alliedStartingStrength,
     washingtonTrustDelta: tpl.washingtonTrustDelta,
     earlyFuelMult: tpl.earlyFuelMult,
@@ -1165,31 +1235,40 @@ function buildLandingSpec(site: LandingSite): AlliedLandingDeployment {
   };
 }
 
-export const ALLIED_LANDING_DEPLOYMENTS: Readonly<Record<LandingSite, AlliedLandingDeployment>> = {
-  normandy: buildLandingSpec('normandy'),
-  pas_de_calais: buildLandingSpec('pas_de_calais'),
-  brittany: buildLandingSpec('brittany'),
-  flanders: buildLandingSpec('flanders'),
-};
+/**
+ * Deep-frozen canonical reference snapshot of all 4 landing sites (baseline fatigue = 0).
+ * Engine initialization should call `buildAlliedLandingDeployment(site, launchDate)` or
+ * `buildAlliedTurn1Corps(site, launchDate)` for fresh mutable instances with launch-date fatigue.
+ */
+export const ALLIED_LANDING_DEPLOYMENTS: Readonly<Record<LandingSite, AlliedLandingDeployment>> =
+  deepFreeze({
+    normandy: buildAlliedLandingDeployment('normandy'),
+    pas_de_calais: buildAlliedLandingDeployment('pas_de_calais'),
+    brittany: buildAlliedLandingDeployment('brittany'),
+    flanders: buildAlliedLandingDeployment('flanders'),
+  });
 
-function buildCanonicalAlliedReinforcementWaves(): ReinforcementWave[] {
+function buildCanonicalAlliedReinforcementWaves(landingSite: LandingSite): ReinforcementWave[] {
+  const slots = TURN1_LANDING_TEMPLATES[landingSite].northernWaveSlots;
+  const { spawnAnchor, westHq, westOverflow, centerHq, eastHq, eastOverflow } = slots;
+
   return [
     {
       id: 'allies_t3_patton_canada',
       turn: 3,
       side: 'allies',
       condition: 'always',
-      spawnAnchor: { col: 9, row: 13 },
+      spawnAnchor: { ...spawnAnchor },
       corps: [
-        makeAlliedCorps('corps_xii_us', 8, 12, [
-          makeAlliedDivision('div_4_arm_us', 'corps_xii_us', 8, 12),
-          makeAlliedDivision('div_35_inf_us', 'corps_xii_us', 8, 12),
-          makeAlliedDivision('div_80_inf_us', 'corps_xii_us', 8, 13),
+        makeAlliedCorps('corps_xii_us', westHq.col, westHq.row, [
+          makeAlliedDivision('div_4_arm_us', 'corps_xii_us', westHq.col, westHq.row),
+          makeAlliedDivision('div_35_inf_us', 'corps_xii_us', westHq.col, westHq.row),
+          makeAlliedDivision('div_80_inf_us', 'corps_xii_us', westOverflow.col, westOverflow.row),
         ]),
-        makeAlliedCorps('corps_ii_ca', 9, 13, [
-          makeAlliedDivision('div_2_inf_ca', 'corps_ii_ca', 9, 13),
-          makeAlliedDivision('div_3_inf_ca', 'corps_ii_ca', 9, 13),
-          makeAlliedDivision('div_4_arm_ca', 'corps_ii_ca', 10, 13),
+        makeAlliedCorps('corps_ii_ca', eastHq.col, eastHq.row, [
+          makeAlliedDivision('div_2_inf_ca', 'corps_ii_ca', eastHq.col, eastHq.row),
+          makeAlliedDivision('div_3_inf_ca', 'corps_ii_ca', eastHq.col, eastHq.row),
+          makeAlliedDivision('div_4_arm_ca', 'corps_ii_ca', eastOverflow.col, eastOverflow.row),
         ]),
       ],
     },
@@ -1198,11 +1277,11 @@ function buildCanonicalAlliedReinforcementWaves(): ReinforcementWave[] {
       turn: 5,
       side: 'allies',
       condition: 'always',
-      spawnAnchor: { col: 9, row: 13 },
+      spawnAnchor: { ...spawnAnchor },
       corps: [
-        makeAlliedCorps('corps_xix_us', 8, 12, [
-          makeAlliedDivision('div_3_arm_us', 'corps_xix_us', 8, 12),
-          makeAlliedDivision('div_30_inf_us', 'corps_xix_us', 8, 12),
+        makeAlliedCorps('corps_xix_us', westHq.col, westHq.row, [
+          makeAlliedDivision('div_3_arm_us', 'corps_xix_us', westHq.col, westHq.row),
+          makeAlliedDivision('div_30_inf_us', 'corps_xix_us', westHq.col, westHq.row),
         ]),
       ],
     },
@@ -1211,18 +1290,18 @@ function buildCanonicalAlliedReinforcementWaves(): ReinforcementWave[] {
       turn: 5,
       side: 'allies',
       condition: 'dragoon_canceled',
-      spawnAnchor: { col: 9, row: 13 },
+      spawnAnchor: { ...spawnAnchor },
       fuelBonus: 15,
       fuelBonusTurns: 4,
       corps: [
         makeAlliedCorps(
           'corps_vi_us',
-          9,
-          12,
+          centerHq.col,
+          centerHq.row,
           [
-            makeAlliedDivision('div_3_inf_us', 'corps_vi_us', 9, 12),
-            makeAlliedDivision('div_36_inf_us', 'corps_vi_us', 9, 12),
-            makeAlliedDivision('div_45_inf_us', 'corps_vi_us', 9, 13),
+            makeAlliedDivision('div_3_inf_us', 'corps_vi_us', centerHq.col, centerHq.row),
+            makeAlliedDivision('div_36_inf_us', 'corps_vi_us', centerHq.col, centerHq.row),
+            makeAlliedDivision('div_45_inf_us', 'corps_vi_us', eastHq.col, eastHq.row),
           ],
           'ag_12us',
         ),
@@ -1233,12 +1312,12 @@ function buildCanonicalAlliedReinforcementWaves(): ReinforcementWave[] {
       turn: 6,
       side: 'allies',
       condition: 'always',
-      spawnAnchor: { col: 9, row: 13 },
+      spawnAnchor: { ...spawnAnchor },
       corps: [
-        makeAlliedCorps('corps_viii_uk', 9, 13, [
-          makeAlliedDivision('div_7_arm_uk', 'corps_viii_uk', 9, 13),
-          makeAlliedDivision('div_11_arm_uk', 'corps_viii_uk', 9, 13),
-          makeAlliedDivision('div_51_inf_uk', 'corps_viii_uk', 10, 13),
+        makeAlliedCorps('corps_viii_uk', eastHq.col, eastHq.row, [
+          makeAlliedDivision('div_7_arm_uk', 'corps_viii_uk', eastHq.col, eastHq.row),
+          makeAlliedDivision('div_11_arm_uk', 'corps_viii_uk', eastHq.col, eastHq.row),
+          makeAlliedDivision('div_51_inf_uk', 'corps_viii_uk', eastOverflow.col, eastOverflow.row),
         ]),
       ],
     },
@@ -1247,11 +1326,11 @@ function buildCanonicalAlliedReinforcementWaves(): ReinforcementWave[] {
       turn: 8,
       side: 'allies',
       condition: 'always',
-      spawnAnchor: { col: 9, row: 13 },
+      spawnAnchor: { ...spawnAnchor },
       corps: [
-        makeAlliedCorps('corps_xviii_ab', 8, 12, [
-          makeAlliedDivision('div_101_ab_us', 'corps_xviii_ab', 8, 12),
-          makeAlliedDivision('div_17_ab_us', 'corps_xviii_ab', 8, 12),
+        makeAlliedCorps('corps_xviii_ab', westHq.col, westHq.row, [
+          makeAlliedDivision('div_101_ab_us', 'corps_xviii_ab', westHq.col, westHq.row),
+          makeAlliedDivision('div_17_ab_us', 'corps_xviii_ab', westHq.col, westHq.row),
         ]),
       ],
     },
@@ -1299,14 +1378,14 @@ function buildCanonicalAlliedReinforcementWaves(): ReinforcementWave[] {
       turn: 14,
       side: 'allies',
       condition: 'always',
-      spawnAnchor: { col: 9, row: 13 },
+      spawnAnchor: { ...spawnAnchor },
       corps: [
-        makeAlliedCorps('corps_xv_us', 8, 12, [
-          makeAlliedDivision('div_2_arm_fr', 'corps_xv_us', 8, 12),
-          makeAlliedDivision('div_79_inf_us', 'corps_xv_us', 8, 12),
+        makeAlliedCorps('corps_xv_us', westHq.col, westHq.row, [
+          makeAlliedDivision('div_2_arm_fr', 'corps_xv_us', westHq.col, westHq.row),
+          makeAlliedDivision('div_79_inf_us', 'corps_xv_us', westHq.col, westHq.row),
         ]),
-        makeAlliedCorps('corps_ix_us', 9, 13, [
-          makeAlliedDivision('div_26_inf_us', 'corps_ix_us', 9, 13),
+        makeAlliedCorps('corps_ix_us', eastHq.col, eastHq.row, [
+          makeAlliedDivision('div_26_inf_us', 'corps_ix_us', eastHq.col, eastHq.row),
         ]),
       ],
     },
@@ -1315,11 +1394,11 @@ function buildCanonicalAlliedReinforcementWaves(): ReinforcementWave[] {
       turn: 22,
       side: 'allies',
       condition: 'always',
-      spawnAnchor: { col: 9, row: 13 },
+      spawnAnchor: { ...spawnAnchor },
       corps: [
-        makeAlliedCorps('corps_iii_us', 8, 12, [
-          makeAlliedDivision('div_6_arm_us', 'corps_iii_us', 8, 12),
-          makeAlliedDivision('div_87_inf_us', 'corps_iii_us', 8, 12),
+        makeAlliedCorps('corps_iii_us', westHq.col, westHq.row, [
+          makeAlliedDivision('div_6_arm_us', 'corps_iii_us', westHq.col, westHq.row),
+          makeAlliedDivision('div_87_inf_us', 'corps_iii_us', westHq.col, westHq.row),
         ]),
       ],
     },
@@ -1337,14 +1416,37 @@ function cloneWave(wave: ReinforcementWave): ReinforcementWave {
       ? { portOverrides: wave.portOverrides.map((p) => ({ ...p })) }
       : {}),
     corps: wave.corps.map(cloneCorps),
+    ...(wave.attachDivisions !== undefined
+      ? {
+          attachDivisions: wave.attachDivisions.map((att) => ({
+            targetCorpsId: att.targetCorpsId,
+            division: cloneDivision(att.division),
+          })),
+        }
+      : {}),
+    ...(wave.reassignCorpsArmyGroup !== undefined
+      ? { reassignCorpsArmyGroup: wave.reassignCorpsArmyGroup.map((r) => ({ ...r })) }
+      : {}),
+    ...(wave.reconstituteDivisions !== undefined
+      ? { reconstituteDivisions: wave.reconstituteDivisions.map((r) => ({ ...r })) }
+      : {}),
   };
 }
 
-const CANONICAL_ALLIED_WAVES: readonly ReinforcementWave[] =
-  buildCanonicalAlliedReinforcementWaves();
+const CANONICAL_ALLIED_WAVES_BY_SITE: Readonly<Record<LandingSite, readonly ReinforcementWave[]>> =
+  deepFreeze({
+    normandy: buildCanonicalAlliedReinforcementWaves('normandy'),
+    pas_de_calais: buildCanonicalAlliedReinforcementWaves('pas_de_calais'),
+    brittany: buildCanonicalAlliedReinforcementWaves('brittany'),
+    flanders: buildCanonicalAlliedReinforcementWaves('flanders'),
+  });
+
+const CANONICAL_ALLIED_WAVES: readonly ReinforcementWave[] = CANONICAL_ALLIED_WAVES_BY_SITE.normandy;
 
 export const ALLIED_REINFORCEMENT_WAVES: readonly ReinforcementWave[] = CANONICAL_ALLIED_WAVES;
 
-export function buildAlliedReinforcementWaves(): ReinforcementWave[] {
-  return CANONICAL_ALLIED_WAVES.map(cloneWave);
+export function buildAlliedReinforcementWaves(
+  landingSite: LandingSite = 'normandy',
+): ReinforcementWave[] {
+  return CANONICAL_ALLIED_WAVES_BY_SITE[landingSite].map(cloneWave);
 }

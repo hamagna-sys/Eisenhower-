@@ -210,4 +210,63 @@ describe('src/data/staffRoster.ts — SHAEF General Staff & portrait registry in
       assert.ok(resolveStaffModifiers(swapped));
     }
   });
+
+  it('enforces zero numeric Trust figures in UI-facing summaries, rejects adversarial selections, and deep-freezes exports', () => {
+    // Hidden-Trust guardrail: zero numeric Trust scores/deltas/multipliers in UI-rendered buffSummary/nerfSummary
+    const numericTrustPattern =
+      /(?:[+-]?\d+\s*(?:[a-z-]+\s+){0,3}trust|trust\s*(?:[a-z]+\s+){0,2}(?:[+-]?\d+|\d+x))/i;
+    for (const officer of STAFF_ROSTER) {
+      assert.equal(
+        numericTrustPattern.test(officer.buffSummary),
+        false,
+        `${officer.id}.buffSummary exposes numeric Trust figure: "${officer.buffSummary}"`,
+      );
+      assert.equal(
+        numericTrustPattern.test(officer.nerfSummary),
+        false,
+        `${officer.id}.nerfSummary exposes numeric Trust figure: "${officer.nerfSummary}"`,
+      );
+      assert.equal(
+        /\btrust\b/i.test(officer.buffSummary) && /\d/.test(officer.buffSummary),
+        false,
+        `${officer.id}.buffSummary mixes Trust terminology with numbers`,
+      );
+      assert.equal(
+        /\btrust\b/i.test(officer.nerfSummary) && /\d/.test(officer.nerfSummary),
+        false,
+        `${officer.id}.nerfSummary mixes Trust terminology with numbers`,
+      );
+    }
+
+    // Hardened isValidStaffSelection rejects arrays, prototype-inherited objects, and extra keys
+    const arrayExpando = Object.assign([], HISTORICAL_DEFAULT_STAFF);
+    const protoInherited = Object.create(HISTORICAL_DEFAULT_STAFF) as unknown;
+    const extraKeyObj = { ...HISTORICAL_DEFAULT_STAFF, extra: 1 };
+    const extraTrustObj = { ...HISTORICAL_DEFAULT_STAFF, trustLevel: 100 };
+
+    assert.equal(isValidStaffSelection(arrayExpando), false);
+    assert.equal(isValidStaffSelection(protoInherited), false);
+    assert.equal(isValidStaffSelection(extraKeyObj), false);
+    assert.equal(isValidStaffSelection(extraTrustObj), false);
+
+    assert.throws(() => resolveStaffModifiers(arrayExpando as unknown as StaffSelection));
+    assert.throws(() => resolveStaffModifiers(protoInherited as StaffSelection));
+    assert.throws(() => resolveStaffModifiers(extraKeyObj as unknown as StaffSelection));
+
+    // Deep-freeze assertions on exported canonical staff & portrait constants
+    assert.equal(Object.isFrozen(STAFF_SLOTS), true);
+    assert.equal(Object.isFrozen(STAFF_ROSTER), true);
+    assert.equal(Object.isFrozen(STAFF_ROSTER[0]), true);
+    assert.equal(Object.isFrozen(STAFF_ROSTER[0]?.modifiers), true);
+    assert.equal(Object.isFrozen(COMMANDER_PORTRAIT_IDS), true);
+    assert.equal(Object.isFrozen(DISPATCH_SENDER_PORTRAITS), true);
+    assert.throws(() => {
+      const first = STAFF_ROSTER[0] as unknown as { buffSummary: string };
+      first.buffSummary = 'mutated';
+    }, TypeError);
+    assert.throws(() => {
+      const mods = STAFF_ROSTER[0]?.modifiers as unknown as { startingTrustDelta: number };
+      mods.startingTrustDelta = 999;
+    }, TypeError);
+  });
 });

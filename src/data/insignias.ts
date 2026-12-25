@@ -4,7 +4,23 @@
 
 import type { InsigniaSpec } from '../engine/types.ts';
 
-export const INSIGNIA_CATALOG: readonly InsigniaSpec[] = [
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (!Object.isFrozen(value)) {
+    Object.freeze(value);
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    const nested = (value as Record<string, unknown>)[key];
+    if (nested !== null && typeof nested === 'object' && !Object.isFrozen(nested)) {
+      deepFreeze(nested);
+    }
+  }
+  return value;
+}
+
+export const INSIGNIA_CATALOG: readonly InsigniaSpec[] = deepFreeze([
   // -------------------------------------------------------------------------
   // A. Theater & Army Groups (10 Entries)
   // -------------------------------------------------------------------------
@@ -1031,14 +1047,14 @@ export const INSIGNIA_CATALOG: readonly InsigniaSpec[] = [
     motifKey: 'diving_falcon',
     labelText: 'FJ',
   },
-] as const;
+] as const);
 
 const insigniaMap: Record<string, InsigniaSpec> = {};
 for (const entry of INSIGNIA_CATALOG) {
   insigniaMap[entry.id] = entry;
 }
 
-export const INSIGNIA_BY_ID: Readonly<Record<string, InsigniaSpec>> = Object.freeze(insigniaMap);
+export const INSIGNIA_BY_ID: Readonly<Record<string, InsigniaSpec>> = deepFreeze(insigniaMap);
 
 export function getInsigniaSpec(id: string): InsigniaSpec | undefined {
   return Object.prototype.hasOwnProperty.call(INSIGNIA_BY_ID, id) ? INSIGNIA_BY_ID[id] : undefined;
