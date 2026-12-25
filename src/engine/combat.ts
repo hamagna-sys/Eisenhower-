@@ -298,6 +298,9 @@ function moveDivisionToDestroyed(
   corps: Corps,
   division: Division,
 ): void {
+  if (division.side === 'allies' && division.strength > 0) {
+    state.alliedStrengthLostThisTurn += division.strength;
+  }
   division.strength = 0;
   removeDivisionFromCorps(corps, division.id);
   if (!state.destroyedDivisions.some((d) => d.id === division.id)) {
@@ -313,19 +316,36 @@ const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**
  * Maps an ISO date string (YYYY-MM-DD) to its canonical Western Front season.
- * Validates month integer in 1..12 (and calendar day in 1..31).
+ * Validates month integer in 1..12 and exact calendar day-of-month bounds (incl. leap years).
  */
 export function getSeasonForDate(dateISO: string): SeasonType {
   const match = ISO_DATE_RE.exec(dateISO);
   if (match === null) {
     throw new RangeError(`Invalid ISO date string: '${dateISO}' (expected YYYY-MM-DD)`);
   }
+  const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
   if (!Number.isInteger(month) || month < 1 || month > 12) {
     throw new RangeError(`Invalid month '${String(match[2])}' in ISO date '${dateISO}'`);
   }
-  if (!Number.isInteger(day) || day < 1 || day > 31) {
+  const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth: readonly number[] = [
+    31,
+    isLeapYear ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ];
+  const maxDay = daysInMonth[month - 1] ?? 31;
+  if (!Number.isInteger(day) || day < 1 || day > maxDay) {
     throw new RangeError(`Invalid day '${String(match[3])}' in ISO date '${dateISO}'`);
   }
   if (month >= 6 && month <= 8) return 'summer';
@@ -786,6 +806,12 @@ export function validateAttackOrder(
         error: `Attacking division '${id}' is inactive (strength 0 or in transit)`,
       };
     }
+    if (entry.division.hasAttacked) {
+      return {
+        ok: false,
+        error: `Attacking division '${id}' has already attacked this turn`,
+      };
+    }
     if (attackerSide === null) {
       attackerSide = entry.division.side;
     } else if (entry.division.side !== attackerSide) {
@@ -817,6 +843,18 @@ export function validateAttackOrder(
     return {
       ok: false,
       error: `Target hex (${String(targetCoord.col)},${String(targetCoord.row)}) is already occupied by friendly units`,
+    };
+  }
+
+  const enemySide = opposingSide(attackerSide);
+  if (
+    targetHex.owner === attackerSide &&
+    getActiveDivisionsAt(state, targetCoord, enemySide).length === 0 &&
+    getCorpsHQsAt(state, targetCoord, enemySide).length === 0
+  ) {
+    return {
+      ok: false,
+      error: `Target hex (${String(targetCoord.col)},${String(targetCoord.row)}) is already friendly-owned with no enemy units`,
     };
   }
 
@@ -1049,6 +1087,11 @@ function displaceEnemyCorpsHQ(
   if (dest !== undefined) {
     hq.col = dest.coord.col;
     hq.row = dest.coord.row;
+    const destTile = getHex(state.hexes, dest.coord.col, dest.coord.row);
+    if (destTile !== undefined && destTile.owner !== hq.side) {
+      destTile.owner = hq.side;
+      updateAntwerpPortStatus(state);
+    }
     events.push({
       turn: state.turn,
       phase: state.phase,
@@ -1525,12 +1568,22 @@ export function resolveCombat(
 
       defEntry.division.col = step1.col;
       defEntry.division.row = step1.row;
+      const step1Tile = getHex(state.hexes, step1.col, step1.row);
+      if (step1Tile !== undefined && step1Tile.owner !== defEntry.division.side) {
+        step1Tile.owner = defEntry.division.side;
+        handleHexCapture(state, step1Tile, defEntry.division.side, events);
+      }
 
       if (bandSpec.retreatHexes === 2) {
         const step2 = findBestRetreatHex(state, defEntry.division, step1, [targetCoord]);
         if (step2 !== null) {
           defEntry.division.col = step2.col;
           defEntry.division.row = step2.row;
+          const step2Tile = getHex(state.hexes, step2.col, step2.row);
+          if (step2Tile !== undefined && step2Tile.owner !== defEntry.division.side) {
+            step2Tile.owner = defEntry.division.side;
+            handleHexCapture(state, step2Tile, defEntry.division.side, events);
+          }
         }
       }
 

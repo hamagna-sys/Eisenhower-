@@ -1219,5 +1219,87 @@ describe('All 14 Reactive Teleprinter Dispatches, Anti-Spam Rules & Zero Trust L
       assert.equal(selectRequisition(reqState, reqId).ok, false); // non-repeatable
     }
   });
+
+  it('gates Devers Commander Flight on Dragoon Turn 9, allows depth-0 port-adjacent overcast visits without roads & deactivates fallback Caen port on mulberry_storm', () => {
+    // 1. Devers visit rejected when commitDragoon=false or turn < 9; succeeds once Dragoon active (turn >= 9)
+    {
+      const noDragoon = makeState({
+        turn: 12,
+        weather: 'snow_freeze',
+        overlordPlan: { landingSite: 'normandy', commitDragoon: false, launchDate: '1944-06-06' },
+      });
+      const devTrust0 = noDragoon.hiddenRelationships.commanders.devers.trustLevel;
+      const r1 = executeCommanderVisit(noDragoon, { kind: 'army_group', commander: 'devers' });
+      assert.equal(r1.ok, false);
+      assert.equal(noDragoon.commanderVisitUsedThisTurn, false);
+      assert.equal(noDragoon.hiddenRelationships.commanders.devers.trustLevel, devTrust0);
+
+      const preTurn9 = makeState({ turn: 8, weather: 'clear' });
+      const r2 = executeCommanderVisit(preTurn9, { kind: 'army_group', commander: 'devers' });
+      assert.equal(r2.ok, false);
+      assert.equal(preTurn9.commanderVisitUsedThisTurn, false);
+
+      const activeDragoon = makeState({ turn: 9, weather: 'clear' });
+      activeDragoon.corps = [
+        makeCorps({ id: 'corps_vi_us', armyGroup: 'ag_6us', army: '7th_us', col: 19, row: 32 }),
+      ];
+      const r3 = executeCommanderVisit(activeDragoon, { kind: 'army_group', commander: 'devers' });
+      assert.equal(r3.ok, true);
+      assert.equal(activeDragoon.armyGroupVisitBonus, 'devers');
+    }
+
+    // 2. Depth-0 non-road hex directly adjacent to active port (9,13) resolves immediately in overcast,
+    //    while a non-road hex at distance 2 still delays
+    {
+      const state = makeState({ weather: 'overcast' });
+      const adjTile = getHex(state.hexes, 10, 13); // odd-q distance 1 from port (9,13)
+      const dist2Tile = getHex(state.hexes, 11, 13); // odd-q distance 2 from port (9,13)
+      assert.ok(adjTile && dist2Tile);
+      adjTile.hasRoad = false;
+      dist2Tile.hasRoad = false;
+
+      const adjCorps = makeCorps({
+        id: 'c_adj_noroad',
+        col: 10,
+        row: 13,
+        divisions: [makeDivision({ id: 'd_adj', corpsId: 'c_adj_noroad', col: 10, row: 13, fatigue: 30 })],
+      });
+      const farNoRoad = makeCorps({
+        id: 'c_dist2_noroad',
+        col: 11,
+        row: 13,
+        divisions: [],
+      });
+      state.corps = [adjCorps, farNoRoad];
+
+      const adjRes = executeCommanderVisit(state, { kind: 'frontline_corps', corpsId: 'c_adj_noroad' });
+      assert.equal(adjRes.ok, true);
+      assert.equal(state.pendingCommanderVisit, null);
+      assert.equal(adjCorps.divisions[0]?.fatigue, 15);
+
+      state.commanderVisitUsedThisTurn = false;
+      const dist2Res = executeCommanderVisit(state, { kind: 'frontline_corps', corpsId: 'c_dist2_noroad' });
+      assert.equal(dist2Res.ok, true);
+      assert.deepEqual(state.pendingCommanderVisit, { kind: 'frontline_corps', corpsId: 'c_dist2_noroad' });
+    }
+
+    // 3. mulberry_storm fallback caenHex sets portActive = false when portCapacity drops to 0
+    {
+      const state = makeState({ turn: 3 });
+      const mulberry = getHex(state.hexes, 8, 12);
+      const caen = getHex(state.hexes, 9, 13);
+      assert.ok(mulberry && caen);
+      mulberry.portCapacity = 0;
+      mulberry.portActive = false;
+      caen.portCapacity = 10;
+      caen.portActive = true;
+
+      const { dispatches } = evaluateDispatches(state, new SeededRNG(30));
+      assert.equal(dispatches.some((d) => d.id === 'mulberry_storm'), true);
+      assert.equal(caen.portCapacity, 0);
+      assert.equal(caen.portActive, false);
+    }
+  });
 });
+
 

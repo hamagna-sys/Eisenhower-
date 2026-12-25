@@ -301,7 +301,6 @@ function isRoadLinkedWithinHops(
       const tile = getHex(state.hexes, nextCoord.col, nextCoord.row);
       if (tile === undefined || !isPassableTerrain(tile.terrain)) continue;
       if (tile.owner !== 'allies') continue;
-      if (!tile.hasRoad) continue;
       if (
         getActiveDivisionsAt(state, nextCoord, 'axis').length > 0 ||
         getCorpsHQsAt(state, nextCoord, 'axis').length > 0
@@ -309,9 +308,11 @@ function isRoadLinkedWithinHops(
         continue;
       }
 
-      if (nextKey === targetKey) {
+      if (nextKey === targetKey && (current.depth === 0 || tile.hasRoad)) {
         return true;
       }
+      if (!tile.hasRoad) continue;
+
       visited.add(nextKey);
       queue.push({ coord: nextCoord, depth: current.depth + 1 });
     }
@@ -1429,6 +1430,16 @@ export function executeCommanderVisit(
     }
     targetCoord = { col: frontlineCorps.col, row: frontlineCorps.row };
   } else if (target.kind === 'army_group') {
+    if (
+      target.commander === 'devers' &&
+      (!state.overlordPlan.commitDragoon || state.turn < 9)
+    ) {
+      return {
+        ok: false,
+        events: [],
+        error: '6th US Army Group (Gen. Devers) is not active prior to Operation Dragoon (Turn 9)',
+      };
+    }
     targetCoord = findArmyGroupVisitCoord(state, target.commander);
   }
 
@@ -2100,6 +2111,9 @@ function applyInformationalFlashEffect(state: CampaignState, id: DispatchId): vo
       const caenHex = getHex(state.hexes, 9, 13);
       if (caenHex !== undefined && caenHex.portCapacity > 0) {
         caenHex.portCapacity = Math.max(0, caenHex.portCapacity - 10);
+        if (caenHex.portCapacity === 0) {
+          caenHex.portActive = false;
+        }
       }
     }
   } else if (id === 'ultra_panzer_buildup') {

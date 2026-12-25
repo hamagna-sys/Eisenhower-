@@ -1303,5 +1303,228 @@ describe('Pure Preview, Unopposed Guard, 5 Outcome Bands & Retreats/Capture/Rema
     assert.deepEqual(rhineState.remagenIntactHex, east);
     assert.ok(rCombat.events.some((e) => e.type === 'REMAGEN_BRIDGE_INTACT'));
   });
+
+  it('enforces attack validation (empty friendly hex & hasAttacked), flips enemy-owned retreat/HQ displacement hexes, accounts full shatter/surrender Allied losses & validates exact calendar days', () => {
+    // 1. Strict calendar day-of-month validation (incl. leap year 1944 vs non-leap 1945)
+    assert.equal(getSeasonForDate('1944-02-29'), 'winter');
+    assert.throws(() => getSeasonForDate('1945-02-29'), RangeError);
+    assert.throws(() => getSeasonForDate('1944-02-30'), RangeError);
+    assert.throws(() => getSeasonForDate('1944-04-31'), RangeError);
+
+    // 2. validateAttackOrder rejects empty friendly-owned hexes and divisions with hasAttacked === true
+    {
+      const state = makeNeutralState();
+      const atkDiv = makeDivision({ id: 'a_val', corpsId: 'c_val', col: 10, row: 10 });
+      state.corps = [makeCorps({ id: 'c_val', col: 10, row: 10, divisions: [atkDiv] })];
+      const friendlyTarget = getHex(state.hexes, 11, 10);
+      assert.ok(friendlyTarget);
+      friendlyTarget.owner = 'allies';
+
+      const emptyFriendlyRes = validateAttackOrder(state, ['a_val'], { col: 11, row: 10 });
+      assert.equal(emptyFriendlyRes.ok, false);
+
+      // Flipping hex to enemy-owned allows unopposed advance
+      friendlyTarget.owner = 'axis';
+      assert.equal(validateAttackOrder(state, ['a_val'], { col: 11, row: 10 }).ok, true);
+
+      // Already-attacked division is rejected
+      atkDiv.hasAttacked = true;
+      const alreadyAttackedRes = validateAttackOrder(state, ['a_val'], { col: 11, row: 10 });
+      assert.equal(alreadyAttackedRes.ok, false);
+    }
+
+    // 3. Fallback retreat onto Allied-owned Scheldt hex flips tile.owner to 'axis' & closes Antwerp port;
+    //    tier-2 HQ displacement onto Allied-owned hex also flips tile.owner & refreshes Antwerp status
+    {
+      const state = makeNeutralState();
+      for (const tile of state.hexes) {
+        if (
+          !(tile.col === 17 && tile.row === 8) &&
+          !(tile.col === 18 && tile.row === 8) &&
+          !(tile.col === 18 && tile.row === 7) &&
+          !(tile.col === 19 && tile.row === 8)
+        ) {
+          tile.terrain = 'sea';
+        }
+      }
+      const attHex = getHex(state.hexes, 17, 8);
+      const targetHex = getHex(state.hexes, 18, 8);
+      const schNorth = getHex(state.hexes, 18, 7);
+      const antwerp = getHex(state.hexes, ANTWERP_HEX.col, ANTWERP_HEX.row);
+      assert.ok(attHex && targetHex && schNorth && antwerp);
+      attHex.owner = 'allies';
+      targetHex.owner = 'axis';
+      schNorth.owner = 'allies';
+      antwerp.owner = 'allies';
+      antwerp.portCapacity = 60;
+      antwerp.portActive = true;
+
+      // Axis defender at (18,8) can only retreat to (18,7) [Allied-owned] or (19,8) [Allied-owned]
+      const a1 = makeDivision({ id: 'a_ant', corpsId: 'c_a', col: 17, row: 8, attackBase: 25 });
+      const ca = makeCorps({ id: 'c_a', col: 17, row: 8, divisions: [a1] });
+      const d1 = makeDivision({
+        id: 'd_ant',
+        corpsId: 'c_d',
+        side: 'axis',
+        nationality: 'DE',
+        col: 18,
+        row: 8,
+        defenseBase: 10,
+      });
+      const cd = makeCorps({
+        id: 'c_d',
+        side: 'axis',
+        armyGroup: 'ag_b',
+        nationality: 'DE',
+        col: 18,
+        row: 8,
+        divisions: [d1],
+      });
+      state.corps = [ca, cd];
+
+      const res = resolveCombat(state, ['a_ant'], { col: 18, row: 8 }, makeFixedRng(0.5));
+      assert.equal(res.outcome, 'decisive_retreat');
+      assert.deepEqual(res.retreatedDefenderIds, ['d_ant']);
+      const landingTile = getHex(state.hexes, d1.col, d1.row);
+      assert.ok(landingTile);
+      assert.equal(landingTile.owner, 'axis');
+      assert.equal(antwerp.portActive, false);
+
+      // Displaced Axis HQ also flipped its tier-2 Allied-owned destination hex to 'axis'
+      const hqTile = getHex(state.hexes, cd.col, cd.row);
+      assert.ok(hqTile);
+      assert.equal(hqTile.owner, 'axis');
+    }
+
+    // 4. alliedStrengthLostThisTurn records full division strength on shatter & surrender, zero double-count on normal KO
+    {
+      // 4a. Allied defender surrenders when encircled (strength 80 -> 40 overrun + 40 surrender = 80)
+      const surState = makeNeutralState();
+      for (const tile of surState.hexes) {
+        if (!(tile.col === 11 && tile.row === 12) && !(tile.col === 12 && tile.row === 12)) {
+          tile.terrain = 'sea';
+        }
+      }
+      const axisAtk = makeDivision({
+        id: 'de_atk_s',
+        corpsId: 'c_de_s',
+        side: 'axis',
+        nationality: 'DE',
+        col: 11,
+        row: 12,
+        attackBase: 30,
+      });
+      const axisCorps = makeCorps({
+        id: 'c_de_s',
+        side: 'axis',
+        armyGroup: 'ag_b',
+        nationality: 'DE',
+        col: 11,
+        row: 12,
+        divisions: [axisAtk],
+      });
+      const alliedDef = makeDivision({
+        id: 'us_def_s',
+        corpsId: 'c_us_s',
+        col: 12,
+        row: 12,
+        strength: 80,
+        defenseBase: 10,
+      });
+      const alliedCorps = makeCorps({
+        id: 'c_us_s',
+        col: 12,
+        row: 12,
+        divisions: [alliedDef],
+      });
+      surState.corps = [axisCorps, alliedCorps];
+
+      const surRes = resolveCombat(surState, ['de_atk_s'], { col: 12, row: 12 }, makeFixedRng(0.5));
+      assert.equal(surRes.outcome, 'overrun');
+      assert.deepEqual(surRes.surrenderedDefenderIds, ['us_def_s']);
+      assert.equal(surState.alliedStrengthLostThisTurn, 80);
+
+      // 4b. Allied defender shatters on overrun (strength 52 -> 40 overrun + 12 shatter = 52)
+      const shState = makeNeutralState();
+      const axisAtk2 = makeDivision({
+        id: 'de_atk_sh',
+        corpsId: 'c_de_sh',
+        side: 'axis',
+        nationality: 'DE',
+        col: 10,
+        row: 10,
+        attackBase: 30,
+      });
+      const axisCorps2 = makeCorps({
+        id: 'c_de_sh',
+        side: 'axis',
+        armyGroup: 'ag_b',
+        nationality: 'DE',
+        col: 10,
+        row: 10,
+        divisions: [axisAtk2],
+      });
+      const alliedFragile = makeDivision({
+        id: 'us_fragile',
+        corpsId: 'c_us_sh',
+        col: 11,
+        row: 10,
+        strength: 52,
+        defenseBase: 10,
+      });
+      const alliedCorps2 = makeCorps({
+        id: 'c_us_sh',
+        col: 11,
+        row: 10,
+        divisions: [alliedFragile],
+      });
+      shState.corps = [axisCorps2, alliedCorps2];
+
+      const shRes = resolveCombat(shState, ['de_atk_sh'], { col: 11, row: 10 }, makeFixedRng(0.5));
+      assert.equal(shRes.outcome, 'overrun');
+      assert.deepEqual(shRes.shatteredDefenderIds, ['us_fragile']);
+      assert.equal(shState.alliedStrengthLostThisTurn, 52);
+
+      // 4c. Normal destruction (strength 30 -> 0) does NOT double-count (remains 30)
+      const koState = makeNeutralState();
+      const axisAtk3 = makeDivision({
+        id: 'de_atk_ko',
+        corpsId: 'c_de_ko',
+        side: 'axis',
+        nationality: 'DE',
+        col: 10,
+        row: 10,
+        attackBase: 30,
+      });
+      const axisCorps3 = makeCorps({
+        id: 'c_de_ko',
+        side: 'axis',
+        armyGroup: 'ag_b',
+        nationality: 'DE',
+        col: 10,
+        row: 10,
+        divisions: [axisAtk3],
+      });
+      const alliedKo = makeDivision({
+        id: 'us_ko',
+        corpsId: 'c_us_ko',
+        col: 11,
+        row: 10,
+        strength: 30,
+        defenseBase: 10,
+      });
+      const alliedCorps3 = makeCorps({
+        id: 'c_us_ko',
+        col: 11,
+        row: 10,
+        divisions: [alliedKo],
+      });
+      koState.corps = [axisCorps3, alliedCorps3];
+
+      resolveCombat(koState, ['de_atk_ko'], { col: 11, row: 10 }, makeFixedRng(0.5));
+      assert.equal(koState.alliedStrengthLostThisTurn, 30);
+    }
+  });
 });
+
 
