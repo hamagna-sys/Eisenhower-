@@ -315,15 +315,23 @@ export function getStaffOfficer(slot: StaffSlotKey, id: StaffOptionId): StaffOff
 }
 
 export function isValidStaffSelection(selection: unknown): selection is StaffSelection {
-  if (typeof selection !== 'object' || selection === null || Array.isArray(selection)) {
+  if (typeof selection !== 'object' || selection === null) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(selection);
+  if (proto !== Object.prototype && proto !== null) {
     return false;
   }
   const candidate = selection as Record<string, unknown>;
-  if (Object.keys(candidate).length !== STAFF_SLOTS.length) {
+  if (
+    Object.keys(candidate).length !== STAFF_SLOTS.length ||
+    Object.getOwnPropertyNames(candidate).length !== STAFF_SLOTS.length ||
+    Object.getOwnPropertySymbols(candidate).length !== 0
+  ) {
     return false;
   }
   for (const slot of STAFF_SLOTS) {
-    if (!Object.prototype.hasOwnProperty.call(candidate, slot)) {
+    if (!Object.prototype.propertyIsEnumerable.call(candidate, slot)) {
       return false;
     }
     const chosenId = candidate[slot];

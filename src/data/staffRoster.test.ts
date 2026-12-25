@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { canonicalStringify } from '../engine/rng.ts';
 import { HISTORICAL_DEFAULT_STAFF } from '../engine/types.ts';
 import type { DispatchId, StaffSelection, StaffSlotKey } from '../engine/types.ts';
 import {
@@ -268,5 +269,151 @@ describe('src/data/staffRoster.ts — SHAEF General Staff & portrait registry in
       const mods = STAFF_ROSTER[0]?.modifiers as unknown as { startingTrustDelta: number };
       mods.startingTrustDelta = 999;
     }, TypeError);
+  });
+
+  it('enforces plain-object prototype, own-enumerable alignment, zero symbols, and canonical/JSON round-trip invariants', () => {
+    // 1. Single non-enumerable own slot (cos) + 1 extra enumerable key (plain {} and Object.create(null))
+    const plainNonEnumCos: Record<string, unknown> = {
+      ...HISTORICAL_DEFAULT_STAFF,
+      extra: 'injected_key',
+    };
+    Object.defineProperty(plainNonEnumCos, 'cos', {
+      value: HISTORICAL_DEFAULT_STAFF.cos,
+      enumerable: false,
+      configurable: true,
+    });
+    assert.equal(isValidStaffSelection(plainNonEnumCos), false);
+    assert.throws(() => resolveStaffModifiers(plainNonEnumCos as unknown as StaffSelection));
+
+    const nullProtoNonEnumCos = Object.assign(Object.create(null) as Record<string, unknown>, {
+      ...HISTORICAL_DEFAULT_STAFF,
+      extra: 'injected_key',
+    });
+    Object.defineProperty(nullProtoNonEnumCos, 'cos', {
+      value: HISTORICAL_DEFAULT_STAFF.cos,
+      enumerable: false,
+      configurable: true,
+    });
+    assert.equal(isValidStaffSelection(nullProtoNonEnumCos), false);
+    assert.throws(() => resolveStaffModifiers(nullProtoNonEnumCos as unknown as StaffSelection));
+
+    // 2. All 6 slots non-enumerable + 6 unrelated enumerable keys
+    const allNonEnumPlusSix: Record<string, unknown> = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 };
+    for (const slot of STAFF_SLOTS) {
+      Object.defineProperty(allNonEnumPlusSix, slot, {
+        value: HISTORICAL_DEFAULT_STAFF[slot],
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    assert.equal(isValidStaffSelection(allNonEnumPlusSix), false);
+    assert.throws(() => resolveStaffModifiers(allNonEnumPlusSix as unknown as StaffSelection));
+
+    // 3. Getter-based non-enumerable own slot + extra enumerable key
+    const getterNonEnumCos: Record<string, unknown> = {
+      ...HISTORICAL_DEFAULT_STAFF,
+      extra: 'injected_key',
+    };
+    Object.defineProperty(getterNonEnumCos, 'cos', {
+      get: () => HISTORICAL_DEFAULT_STAFF.cos,
+      enumerable: false,
+      configurable: true,
+    });
+    assert.equal(isValidStaffSelection(getterNonEnumCos), false);
+    assert.throws(() => resolveStaffModifiers(getterNonEnumCos as unknown as StaffSelection));
+
+    // 4. Exotic built-in expandos & custom class instance with all 6 valid staff slots attached
+    class CustomStaffSelection {
+      cos = HISTORICAL_DEFAULT_STAFF.cos;
+      g1_personnel = HISTORICAL_DEFAULT_STAFF.g1_personnel;
+      g2_intel = HISTORICAL_DEFAULT_STAFF.g2_intel;
+      g3_ops = HISTORICAL_DEFAULT_STAFF.g3_ops;
+      g4_logistics = HISTORICAL_DEFAULT_STAFF.g4_logistics;
+      g5_civilAffairs = HISTORICAL_DEFAULT_STAFF.g5_civilAffairs;
+    }
+
+    const exoticExpandos: readonly { label: string; value: unknown }[] = [
+      {
+        label: 'Date',
+        value: Object.assign(new Date('1944-06-06T00:00:00Z'), HISTORICAL_DEFAULT_STAFF),
+      },
+      { label: 'boxed String', value: Object.assign(new String(''), HISTORICAL_DEFAULT_STAFF) },
+      { label: 'boxed Number', value: Object.assign(new Number(42), HISTORICAL_DEFAULT_STAFF) },
+      { label: 'boxed Boolean', value: Object.assign(new Boolean(true), HISTORICAL_DEFAULT_STAFF) },
+      { label: 'Map', value: Object.assign(new Map<string, string>(), HISTORICAL_DEFAULT_STAFF) },
+      { label: 'Set', value: Object.assign(new Set<string>(), HISTORICAL_DEFAULT_STAFF) },
+      { label: 'RegExp', value: Object.assign(new RegExp('overlord'), HISTORICAL_DEFAULT_STAFF) },
+      { label: 'custom class instance', value: new CustomStaffSelection() },
+    ];
+    for (const { label, value } of exoticExpandos) {
+      assert.equal(
+        isValidStaffSelection(value),
+        false,
+        `Expected ${label} expando to be rejected by isValidStaffSelection`,
+      );
+      assert.throws(
+        () => resolveStaffModifiers(value as unknown as StaffSelection),
+        `Expected ${label} expando to throw in resolveStaffModifiers`,
+      );
+    }
+
+    // 5. Plain object with non-enumerable own toJSON method
+    const sneakyToJson: Record<string, unknown> = { ...HISTORICAL_DEFAULT_STAFF };
+    Object.defineProperty(sneakyToJson, 'toJSON', {
+      value: () => ({ hijacked: true }),
+      enumerable: false,
+      configurable: true,
+    });
+    assert.equal(isValidStaffSelection(sneakyToJson), false);
+    assert.throws(() => resolveStaffModifiers(sneakyToJson as unknown as StaffSelection));
+
+    // 6. Plain object with an own Symbol key (enumerable and non-enumerable)
+    const extraSymbol = Symbol('extra');
+    const withEnumSymbol: Record<PropertyKey, unknown> = {
+      ...HISTORICAL_DEFAULT_STAFF,
+      [extraSymbol]: 'hidden',
+    };
+    assert.equal(isValidStaffSelection(withEnumSymbol), false);
+    assert.throws(() => resolveStaffModifiers(withEnumSymbol as unknown as StaffSelection));
+
+    const withNonEnumSymbol: Record<PropertyKey, unknown> = { ...HISTORICAL_DEFAULT_STAFF };
+    Object.defineProperty(withNonEnumSymbol, extraSymbol, {
+      value: 'hidden',
+      enumerable: false,
+      configurable: true,
+    });
+    assert.equal(isValidStaffSelection(withNonEnumSymbol), false);
+    assert.throws(() => resolveStaffModifiers(withNonEnumSymbol as unknown as StaffSelection));
+
+    // 7. Valid Object.create(null) dictionary passes validation and preserves canonical/JSON round-trip
+    const nullProtoValid: unknown = Object.assign(
+      Object.create(null) as Record<string, unknown>,
+      HISTORICAL_DEFAULT_STAFF,
+    );
+    assert.equal(isValidStaffSelection(nullProtoValid), true);
+    if (isValidStaffSelection(nullProtoValid)) {
+      assert.deepEqual(
+        resolveStaffModifiers(nullProtoValid),
+        resolveStaffModifiers(HISTORICAL_DEFAULT_STAFF),
+      );
+    }
+
+    const canonicalRoundTripped: unknown = JSON.parse(canonicalStringify(nullProtoValid));
+    assert.equal(isValidStaffSelection(canonicalRoundTripped), true);
+    if (isValidStaffSelection(canonicalRoundTripped)) {
+      assert.deepEqual(
+        resolveStaffModifiers(canonicalRoundTripped),
+        resolveStaffModifiers(HISTORICAL_DEFAULT_STAFF),
+      );
+    }
+
+    const jsonRoundTripped: unknown = JSON.parse(JSON.stringify(nullProtoValid));
+    assert.equal(isValidStaffSelection(jsonRoundTripped), true);
+    if (isValidStaffSelection(jsonRoundTripped)) {
+      assert.deepEqual(
+        resolveStaffModifiers(jsonRoundTripped),
+        resolveStaffModifiers(HISTORICAL_DEFAULT_STAFF),
+      );
+    }
   });
 });
