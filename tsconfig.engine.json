@@ -8,6 +8,7 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
+    "moduleDetection": "force",
     "noEmit": true,
     "strict": true,
     "noUnusedLocals": true,
@@ -16,5 +17,5 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true
   },
-  "include": ["src/engine"]
+  "include": ["src/engine", "src/data"]
 }
