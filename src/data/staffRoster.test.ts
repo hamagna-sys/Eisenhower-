@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { HISTORICAL_DEFAULT_STAFF } from '../engine/types.ts';
+import type { DispatchId, StaffSelection, StaffSlotKey } from '../engine/types.ts';
+import {
+  COMMANDER_PORTRAIT_IDS,
+  DISPATCH_SENDER_PORTRAITS,
+  STAFF_ROSTER,
+  STAFF_SLOTS,
+  STAFF_SWAP_QUARTER_TURNS,
+  STAFF_SWAP_WASHINGTON_TRUST_COST,
+  getStaffOfficer,
+  getStaffOptionsForSlot,
+  isValidStaffSelection,
+  resolveStaffModifiers,
+} from './staffRoster.ts';
+
+describe('src/data/staffRoster.ts — SHAEF General Staff & portrait registry invariants', () => {
+  it('defines exactly 6 slots x 2 officers = 12 entries with 1 historicalDefault per slot matching HISTORICAL_DEFAULT_STAFF', () => {
+    assert.equal(STAFF_SLOTS.length, 6);
+    assert.equal(STAFF_ROSTER.length, 12);
+    assert.equal(STAFF_SWAP_QUARTER_TURNS, 12);
+    assert.equal(STAFF_SWAP_WASHINGTON_TRUST_COST, 15);
+
+    const uniqueIds = new Set(STAFF_ROSTER.map((o) => o.id));
+    assert.equal(uniqueIds.size, 12);
+
+    const portraitSet = new Set<string>(COMMANDER_PORTRAIT_IDS);
+    for (const slot of STAFF_SLOTS) {
+      const options = getStaffOptionsForSlot(slot);
+      assert.equal(options.length, 2, `Slot ${slot} must have 2 options`);
+
+      const defaults = options.filter((o) => o.historicalDefault);
+      assert.equal(defaults.length, 1, `Slot ${slot} must have exactly 1 historicalDefault`);
+      assert.equal(defaults[0]?.option, 'A');
+      assert.equal(defaults[0]?.id, HISTORICAL_DEFAULT_STAFF[slot]);
+
+      const optionB = options.find((o) => o.option === 'B');
+      assert.ok(optionB !== undefined);
+      assert.equal(optionB.historicalDefault, false);
+
+      for (const officer of options) {
+        assert.ok(officer.name.trim().length > 0);
+        assert.ok(officer.roleTitle.trim().length > 0);
+        assert.ok(officer.buffSummary.trim().length > 0);
+        assert.ok(officer.nerfSummary.trim().length > 0);
+        assert.ok(Object.keys(officer.modifiers).length >= 2);
+        assert.equal(
+          portraitSet.has(officer.portraitId),
+          true,
+          `Unknown portraitId '${officer.portraitId}' on ${officer.id}`,
+        );
+      }
+    }
+  });
+
+  it('enforces Kenneth Strong strictly in g2_intel and g2_ultra falseAlertChance === 0.15', () => {
+    const strongG2 = getStaffOfficer('g2_intel', 'g2_strong');
+    assert.ok(strongG2 !== undefined);
+    assert.equal(strongG2.slot, 'g2_intel');
+    assert.equal(strongG2.modifiers.reconRangeBonus, 1);
+    assert.equal(strongG2.modifiers.panzerWarningTurnsEarlier, 1);
+    assert.equal(strongG2.modifiers.strategicMissionMult, 0.9);
+
+    // Passing g2_strong into cos slot must return undefined and fail validation
+    assert.equal(getStaffOfficer('cos', 'g2_strong'), undefined);
+    assert.equal(
+      isValidStaffSelection({
+        ...HISTORICAL_DEFAULT_STAFF,
+        cos: 'g2_strong',
+      }),
+      false,
+    );
+
+    const ultraG2 = getStaffOfficer('g2_intel', 'g2_ultra');
+    assert.ok(ultraG2 !== undefined);
+    assert.equal(ultraG2.modifiers.revealEnemySupply, true);
+    assert.equal(ultraG2.modifiers.attackVsWeakenedMod, 0.1);
+    assert.equal(ultraG2.modifiers.falseAlertChance, 0.15);
+  });
+
+  it('registers all 33 commander portrait IDs and all 14 reactive dispatch sender portraits', () => {
+    assert.equal(COMMANDER_PORTRAIT_IDS.length, 33);
+    assert.equal(new Set(COMMANDER_PORTRAIT_IDS).size, 33);
+
+    const portraitSet = new Set<string>(COMMANDER_PORTRAIT_IDS);
+    const expectedDispatches: readonly DispatchId[] = [
+      'monty_fuel_low',
+      'patton_fuel_low',
+      'bradley_transfer',
+      'air_barons_protest',
+      'washington_slow',
+      'de_gaulle_paris',
+      'shell_ration',
+      'winter_alert',
+      'infantry_shortage',
+      'mulberry_storm',
+      'ultra_panzer_buildup',
+      'bodenplatte_strike',
+      'westwall_alert',
+      'final_push_berlin',
+    ];
+
+    assert.equal(Object.keys(DISPATCH_SENDER_PORTRAITS).length, 14);
+    for (const dispatchId of expectedDispatches) {
+      const portraitId = DISPATCH_SENDER_PORTRAITS[dispatchId];
+      assert.ok(portraitSet.has(portraitId), `Invalid portraitId '${portraitId}' for ${dispatchId}`);
+    }
+  });
+
+  it('resolves exact combined modifiers for Historical Default and all Option B overrides', () => {
+    assert.equal(isValidStaffSelection(HISTORICAL_DEFAULT_STAFF), true);
+    assert.equal(isValidStaffSelection(null), false);
+    assert.equal(isValidStaffSelection({}), false);
+
+    const historicalMods = resolveStaffModifiers(HISTORICAL_DEFAULT_STAFF);
+    assert.equal(historicalMods.startingTrustDelta, 5);
+    assert.equal(historicalMods.transferFatigueMult, 0.8);
+    assert.equal(historicalMods.unvisitedCommanderTrustDrift, 0);
+    assert.equal(historicalMods.assaultAttackMod, -0.05);
+    assert.equal(historicalMods.usAssaultAttackMod, 0);
+    assert.equal(historicalMods.montyStarvedDecayMult, 1);
+    // g1_balanced (1.10) * g4_lee (0.90) = 0.99
+    assert.equal(historicalMods.rpMult, 0.99);
+    assert.equal(historicalMods.refitBonusFatigue, 10);
+    assert.equal(historicalMods.newlyReinforcedAttackMod, -0.05);
+    assert.equal(historicalMods.rebuildExpBonus, 0);
+    assert.equal(historicalMods.reconRangeBonus, 1);
+    assert.equal(historicalMods.panzerWarningTurnsEarlier, 1);
+    assert.equal(historicalMods.strategicMissionMult, 0.9);
+    assert.equal(historicalMods.revealEnemySupply, false);
+    assert.equal(historicalMods.attackVsWeakenedMod, 0);
+    assert.equal(historicalMods.falseAlertChance, 0);
+    assert.equal(historicalMods.multiAgFuelMult, 0.9);
+    assert.equal(historicalMods.armoredBreakthroughMod, -0.1);
+    assert.equal(historicalMods.armorAttackMod, 0);
+    assert.equal(historicalMods.decisiveBreakthroughBonusHex, 0);
+    assert.equal(historicalMods.assaultFuelMult, 1);
+    assert.equal(historicalMods.roadSupplyRangeMult, 1.15);
+    assert.equal(historicalMods.portCapacityMult, 1);
+    assert.equal(historicalMods.preAntwerpFuelMult, 1);
+    assert.equal(historicalMods.railRepairMult, 1.5);
+    assert.equal(historicalMods.liberationTrustBonus, 5);
+    assert.equal(historicalMods.fuelReserveMult, 0.95);
+    assert.equal(historicalMods.rearThroughputMult, 1);
+    assert.equal(historicalMods.stabilityPenalty, 0);
+    assert.equal(historicalMods.urbanAttritionTrustHit, 0);
+
+    const allOptionB: StaffSelection = {
+      cos: 'cos_hard_charging',
+      g1_personnel: 'g1_veteran',
+      g2_intel: 'g2_ultra',
+      g3_ops: 'g3_spearhead',
+      g4_logistics: 'g4_port_first',
+      g5_civilAffairs: 'g5_total_war',
+    };
+    assert.equal(isValidStaffSelection(allOptionB), true);
+
+    const optBMods = resolveStaffModifiers(allOptionB);
+    assert.equal(optBMods.startingTrustDelta, 0);
+    assert.equal(optBMods.transferFatigueMult, 1);
+    assert.equal(optBMods.unvisitedCommanderTrustDrift, -2);
+    assert.equal(optBMods.assaultAttackMod, 0);
+    assert.equal(optBMods.usAssaultAttackMod, 0.1);
+    assert.equal(optBMods.montyStarvedDecayMult, 2.0);
+    assert.equal(optBMods.rpMult, 0.85);
+    assert.equal(optBMods.refitBonusFatigue, 0);
+    assert.equal(optBMods.newlyReinforcedAttackMod, 0);
+    assert.equal(optBMods.rebuildExpBonus, 1);
+    assert.equal(optBMods.reconRangeBonus, 0);
+    assert.equal(optBMods.panzerWarningTurnsEarlier, 0);
+    assert.equal(optBMods.strategicMissionMult, 1);
+    assert.equal(optBMods.revealEnemySupply, true);
+    assert.equal(optBMods.attackVsWeakenedMod, 0.1);
+    assert.equal(optBMods.falseAlertChance, 0.15);
+    assert.equal(optBMods.multiAgFuelMult, 1);
+    assert.equal(optBMods.armoredBreakthroughMod, 0);
+    assert.equal(optBMods.armorAttackMod, 0.15);
+    assert.equal(optBMods.decisiveBreakthroughBonusHex, 1);
+    assert.equal(optBMods.assaultFuelMult, 1.15);
+    assert.equal(optBMods.roadSupplyRangeMult, 1);
+    assert.equal(optBMods.portCapacityMult, 1.25);
+    assert.equal(optBMods.preAntwerpFuelMult, 0.9);
+    assert.equal(optBMods.railRepairMult, 1);
+    assert.equal(optBMods.liberationTrustBonus, 0);
+    assert.equal(optBMods.fuelReserveMult, 1);
+    assert.equal(optBMods.rearThroughputMult, 1.1);
+    assert.equal(optBMods.stabilityPenalty, -10);
+    assert.equal(optBMods.urbanAttritionTrustHit, -10);
+
+    // Verify cross-slot multiplicative stacking: g1_veteran (0.85) * g4_lee (0.90) = 0.765
+    const veteranRedBall = resolveStaffModifiers({
+      ...HISTORICAL_DEFAULT_STAFF,
+      g1_personnel: 'g1_veteran',
+    });
+    assert.equal(veteranRedBall.rpMult, 0.765);
+
+    // Invalid selection throws deterministically
+    assert.throws(() => {
+      const broken = { ...HISTORICAL_DEFAULT_STAFF, cos: 'invalid_id' } as unknown as StaffSelection;
+      resolveStaffModifiers(broken);
+    });
+
+    // Verify all 6 single-slot swaps are valid
+    const optionBBySlot: Record<StaffSlotKey, StaffSelection[StaffSlotKey]> = allOptionB;
+    for (const slot of STAFF_SLOTS) {
+      const swapped = { ...HISTORICAL_DEFAULT_STAFF, [slot]: optionBBySlot[slot] } as StaffSelection;
+      assert.equal(isValidStaffSelection(swapped), true);
+      assert.ok(resolveStaffModifiers(swapped));
+    }
+  });
+});
