@@ -276,6 +276,35 @@ describe('normalizeSeed & Mulberry32 SeededRNG', () => {
     assert.throws(() => rng.chance(Number.POSITIVE_INFINITY), RangeError);
     assert.throws(() => rng.pick([]), RangeError);
   });
+
+  it('rejects unsafe integer endpoints in nextInt and enforces strict half-open < max in range on sub-ULP intervals', () => {
+    const rng = new SeededRNG(20261225);
+
+    // Unsafe integer endpoints (>= 2^53 or <= -2^53) must throw RangeError even if span is small.
+    const unsafeHigh = 2 ** 53;
+    const unsafeLow = -(2 ** 53);
+    assert.throws(() => rng.nextInt(unsafeHigh, unsafeHigh + 2), RangeError);
+    assert.throws(() => rng.nextInt(unsafeLow - 2, unsafeLow), RangeError);
+    assert.throws(() => rng.nextInt(0, Number.MAX_SAFE_INTEGER), RangeError); // span = 2^53
+
+    // Exact safe-integer degenerate bounds remain valid.
+    assert.equal(rng.nextInt(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+    assert.equal(rng.nextInt(Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER), Number.MIN_SAFE_INTEGER);
+
+    // Sub-ULP interval [1, 1 + Number.EPSILON): IEEE-754 `1 + u * EPSILON` rounds to `max` whenever u >= 0.5;
+    // range() must strictly guarantee min <= v < max across all draws.
+    const min = 1.0;
+    const max = 1.0 + Number.EPSILON;
+    let highUCount = 0;
+    const mirror = rng.clone();
+    for (let i = 0; i < 200; i += 1) {
+      const u = mirror.nextFloat();
+      if (u >= 0.5) highUCount += 1;
+      const value = rng.range(min, max);
+      assert.ok(value >= min && value < max, `Expected [${min}, ${max}), got ${String(value)}`);
+    }
+    assert.ok(highUCount > 50, 'Expected test stream to exercise IEEE-754 round-to-max draws');
+  });
 });
 
 describe('canonicalStringify & Pure-TS FIPS 180-4 sha256Hex', () => {

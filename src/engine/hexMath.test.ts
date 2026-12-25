@@ -876,13 +876,38 @@ describe('Scheldt clearance gate -> Antwerp activation, Dijkstra supply trace, a
     assert.equal(updateAntwerpPortStatus(state), false);
     assert.equal(antwerp.portActive, false);
 
-    // 4. Axis holdout eliminated -> BOTH Scheldt hexes cleared -> Antwerp flips portActive = true!
+    // 4. Axis holdout division eliminated, but solo Axis Corps HQ still sits on (18,8) -> MUST STAY FALSE!
     axisHoldout.strength = 0;
+    assert.equal(isScheldtCleared(state), false);
+    assert.equal(updateAntwerpPortStatus(state), false);
+    assert.equal(antwerp.portActive, false);
+
+    // 5. Displace Axis Corps HQ off Scheldt -> BOTH Scheldt hexes cleared -> Antwerp flips portActive = true!
+    const scheldtCorps = state.corps[0];
+    assert.ok(scheldtCorps);
+    scheldtCorps.col = 20;
+    scheldtCorps.row = 8;
     assert.equal(isScheldtCleared(state), true);
     assert.equal(updateAntwerpPortStatus(state), true);
     assert.equal(antwerp.portActive, true);
 
-    // 5. If Axis recaptures Walcheren (18,7), Antwerp closes again.
+    // 6. Solo Axis Corps HQ on Walcheren (18,7) or Antwerp (19,8) closes Antwerp again.
+    scheldtCorps.col = 18;
+    scheldtCorps.row = 7;
+    assert.equal(isScheldtCleared(state), false);
+    assert.equal(updateAntwerpPortStatus(state), false);
+    assert.equal(antwerp.portActive, false);
+
+    scheldtCorps.col = ANTWERP_HEX.col;
+    scheldtCorps.row = ANTWERP_HEX.row;
+    assert.equal(isScheldtCleared(state), true);
+    assert.equal(updateAntwerpPortStatus(state), false);
+    assert.equal(antwerp.portActive, false);
+
+    // 7. If Axis recaptures Walcheren (18,7) even with HQ gone, Antwerp stays closed.
+    scheldtCorps.col = 20;
+    scheldtCorps.row = 8;
+    assert.equal(updateAntwerpPortStatus(state), true);
     walcheren.owner = 'axis';
     assert.equal(updateAntwerpPortStatus(state), false);
     assert.equal(antwerp.portActive, false);
@@ -1086,3 +1111,153 @@ describe('Scheldt clearance gate -> Antwerp activation, Dijkstra supply trace, a
     assert.equal(freshPocket.strength, 40);
   });
 });
+
+describe('defensive fail-closed guards, riverNames integrity, and solo enemy HQ supply sources', () => {
+  it('guards getDirectionBetween, step costs, effective MP, reachability, and findShortestPath against OOB, impassable, and non-finite inputs', () => {
+    const state = makeTestState();
+    const seaTile = getHex(state.hexes, 0, 0);
+    assert.ok(seaTile);
+    seaTile.terrain = 'sea';
+
+    // getDirectionBetween rejects out-of-bounds and fractional coordinates; oddQToAxial/axialToOddQ/hexDistance still support arbitrary integers.
+    assert.equal(getDirectionBetween({ col: -1, row: 0 }, { col: 0, row: 0 }), null);
+    assert.equal(getDirectionBetween({ col: 0, row: -1 }, { col: 0, row: 0 }), null);
+    assert.equal(getDirectionBetween({ col: 0, row: 0 }, { col: -1, row: 0 }), null);
+    assert.equal(getDirectionBetween({ col: 0.5, row: 0 }, { col: 0.5, row: 1 }), null);
+    const negAxial = oddQToAxial(-5, -3);
+    assert.deepEqual(axialToOddQ(negAxial.q, negAxial.r), { col: -5, row: -3 });
+    assert.equal(hexDistance({ col: -1, row: 0 }, { col: 0, row: 0 }), 1);
+
+    // getMovementStepCost & getSupplyStepCost fail closed on OOB or impassable `from`.
+    assert.equal(
+      getMovementStepCost(state, { col: -1, row: 0 }, { col: 0, row: 1 }, 'allies', 'inf'),
+      Infinity,
+    );
+    assert.equal(
+      getMovementStepCost(state, { col: 0, row: 0 }, { col: 0, row: 1 }, 'allies', 'inf'),
+      Infinity,
+    );
+    assert.equal(
+      getSupplyStepCost(state, { col: -1, row: 0 }, { col: 0, row: 1 }, 'allies'),
+      Infinity,
+    );
+    assert.equal(
+      getSupplyStepCost(state, { col: 0, row: 0 }, { col: 0, row: 1 }, 'allies'),
+      Infinity,
+    );
+
+    // Non-finite moveBase / MP budgets fail closed to 0 / empty Map.
+    const div = makeDivision({ col: 5, row: 5, moveBase: Number.NaN });
+    const corps = makeCorps({ col: 5, row: 5, divisions: [div] });
+    state.corps = [corps];
+    assert.equal(getEffectiveDivisionMP(state, div, corps), 0);
+    div.moveBase = Number.POSITIVE_INFINITY;
+    assert.equal(getEffectiveDivisionMP(state, div, corps), 0);
+    div.moveBase = Number.NEGATIVE_INFINITY;
+    assert.equal(getEffectiveDivisionMP(state, div, corps), 0);
+
+    div.moveBase = 4;
+    assert.equal(getReachableHexes(state, div, corps, Number.NaN).size, 0);
+    assert.equal(getReachableHexes(state, div, corps, Number.POSITIVE_INFINITY).size, 0);
+    assert.equal(getReachableHexes(state, div, corps, -1).size, 0);
+    assert.equal(getReachableHQHexes(state, corps, Number.NaN).size, 0);
+    assert.equal(getReachableHQHexes(state, corps, Number.POSITIVE_INFINITY).size, 0);
+
+    div.mpSpent = Number.NaN;
+    assert.equal(getReachableHexes(state, div, corps).size, 0);
+    div.mpSpent = 0;
+
+    // Impassable sea start fails closed in getReachableHexes.
+    div.col = 0;
+    div.row = 0;
+    assert.equal(getReachableHexes(state, div, corps, 4).size, 0);
+
+    // findShortestPath fails closed on NaN maxCost, negative maxCost, or impassable start/target.
+    assert.equal(
+      findShortestPath(state, { col: 5, row: 5 }, { col: 8, row: 5 }, 'allies', 'inf', Number.NaN),
+      null,
+    );
+    assert.equal(
+      findShortestPath(state, { col: 5, row: 5 }, { col: 5, row: 5 }, 'allies', 'inf', -1),
+      null,
+    );
+    assert.equal(
+      findShortestPath(state, { col: 0, row: 0 }, { col: 0, row: 0 }, 'allies', 'inf'),
+      null,
+    );
+    assert.equal(
+      findShortestPath(state, { col: 0, row: 0 }, { col: 0, row: 1 }, 'allies', 'inf'),
+      null,
+    );
+    assert.deepEqual(
+      findShortestPath(state, { col: 5, row: 5 }, { col: 5, row: 5 }, 'allies', 'inf', 0),
+      { path: [{ col: 5, row: 5 }], cost: 0 },
+    );
+  });
+
+  it('detects one-sided riverNames and orphaned riverNames keys in validateRiverSymmetry', () => {
+    const hexes = buildClearGrid();
+
+    // 1. One-sided riverNames on an otherwise symmetric river edge.
+    const dir = addSymmetricRiver(hexes, { col: 14, row: 14 }, { col: 14, row: 15 });
+    const northTile = getHex(hexes, 14, 14);
+    assert.ok(northTile);
+    northTile.riverNames = { [dir]: 'rhine' };
+
+    const oneSidedViolations = validateRiverSymmetry(hexes);
+    assert.ok(
+      oneSidedViolations.some(
+        (v) => v.col === 14 && v.row === 14 && v.dir === dir && v.reason === 'mismatched_river_name',
+      ),
+    );
+    assert.ok(
+      oneSidedViolations.some(
+        (v) =>
+          v.col === 14 &&
+          v.row === 15 &&
+          v.dir === oppositeDirection(dir) &&
+          v.reason === 'mismatched_river_name',
+      ),
+    );
+
+    // 2. Orphaned riverNames entry whose direction is absent from tile.riverEdges.
+    const cleanHexes = buildClearGrid();
+    const orphanTile = getHex(cleanHexes, 20, 20);
+    assert.ok(orphanTile);
+    orphanTile.riverNames = { 3: 'rhine' };
+
+    const orphanViolations = validateRiverSymmetry(cleanHexes);
+    assert.deepEqual(orphanViolations, [
+      { col: 20, row: 20, dir: 3, reason: 'orphaned_river_name' },
+    ]);
+  });
+
+  it('excludes supply sources occupied by a solo enemy Corps HQ in computeSupplyDistances', () => {
+    const state = makeTestState({ hexes: buildClearGrid('allies') });
+    const port = getHex(state.hexes, 5, 10);
+    assert.ok(port);
+    port.portCapacity = 20;
+    port.portActive = true;
+
+    const soloAxisHq = makeCorps({
+      id: 'c_axis_raider',
+      side: 'axis',
+      armyGroup: 'ag_b',
+      col: 5,
+      row: 10,
+      divisions: [],
+    });
+    state.corps = [soloAxisHq];
+
+    // Solo Axis Corps HQ sitting on the Allied port prevents supply source seeding.
+    const blockedDistances = computeSupplyDistances(state, 'allies');
+    assert.equal(blockedDistances.size, 0);
+
+    // Once the solo Axis HQ moves away, the port seeds normally.
+    soloAxisHq.col = 25;
+    soloAxisHq.row = 25;
+    const openDistances = computeSupplyDistances(state, 'allies');
+    assert.equal(openDistances.get(hexKey(5, 10)), 0);
+  });
+});
+

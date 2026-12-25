@@ -50,6 +50,10 @@ const FORBIDDEN_BROWSER_GLOBALS = new Set([
   'global',
 ]);
 
+const FORBIDDEN_NODE_PROD_GLOBALS = new Set(['process', 'Buffer']);
+const FORBIDDEN_DYNAMIC_EXEC_GLOBALS = new Set(['eval', 'Function']);
+const FORBIDDEN_CRYPTO_METHODS = new Set(['randomUUID', 'getRandomValues']);
+
 async function collectFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
   const results = [];
@@ -163,6 +167,17 @@ function extractStaticString(node) {
   if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
     return expr.text;
   }
+  if (ts.isTemplateExpression(expr)) {
+    let result = expr.head.text;
+    for (const span of expr.templateSpans) {
+      const part = extractStaticString(span.expression);
+      if (part === null) {
+        return null;
+      }
+      result += part + span.literal.text;
+    }
+    return result;
+  }
   if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
     const left = extractStaticString(expr.left);
     const right = extractStaticString(expr.right);
@@ -230,6 +245,17 @@ function isGlobalThisRef(expr, valueScopeStack) {
       return true;
     }
   }
+  if (
+    ts.isCallExpression(inner) &&
+    isReflectGet(inner, valueScopeStack) &&
+    inner.arguments.length >= 2 &&
+    isGlobalThisRef(inner.arguments[0], valueScopeStack)
+  ) {
+    const key = extractStaticString(inner.arguments[1]);
+    if (key && GLOBAL_OBJECT_ALIASES.has(key)) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -250,6 +276,47 @@ function isMathRef(expr, valueScopeStack) {
     ts.isElementAccessExpression(inner) &&
     isGlobalThisRef(inner.expression, valueScopeStack) &&
     extractStaticString(inner.argumentExpression) === 'Math'
+  ) {
+    return true;
+  }
+  if (
+    ts.isCallExpression(inner) &&
+    isReflectGet(inner, valueScopeStack) &&
+    inner.arguments.length >= 2 &&
+    isGlobalThisRef(inner.arguments[0], valueScopeStack) &&
+    extractStaticString(inner.arguments[1]) === 'Math'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isCryptoRef(expr, valueScopeStack) {
+  const inner = unwrapExpr(expr);
+  if (!inner) return false;
+  if (ts.isIdentifier(inner) && inner.text === 'crypto' && !isShadowed('crypto', valueScopeStack)) {
+    return true;
+  }
+  if (
+    ts.isPropertyAccessExpression(inner) &&
+    isGlobalThisRef(inner.expression, valueScopeStack) &&
+    inner.name.text === 'crypto'
+  ) {
+    return true;
+  }
+  if (
+    ts.isElementAccessExpression(inner) &&
+    isGlobalThisRef(inner.expression, valueScopeStack) &&
+    extractStaticString(inner.argumentExpression) === 'crypto'
+  ) {
+    return true;
+  }
+  if (
+    ts.isCallExpression(inner) &&
+    isReflectGet(inner, valueScopeStack) &&
+    inner.arguments.length >= 2 &&
+    isGlobalThisRef(inner.arguments[0], valueScopeStack) &&
+    extractStaticString(inner.arguments[1]) === 'crypto'
   ) {
     return true;
   }
@@ -331,8 +398,7 @@ function collectHoistedVars(node, valueSet) {
       return;
     }
     if (ts.isVariableDeclarationList(cur)) {
-      const isBlockScoped =
-        (cur.flags & ts.NodeFlags.Let) !== 0 || (cur.flags & ts.NodeFlags.Const) !== 0;
+      const isBlockScoped = (cur.flags & ts.NodeFlags.BlockScoped) !== 0;
       if (!isBlockScoped) {
         for (const decl of cur.declarations) {
           addBindingName(decl.name, valueSet);
@@ -359,8 +425,7 @@ function collectStatementsScope(statements, valueSet, typeSet) {
     if (ts.isVariableStatement(stmt)) {
       if (isAmbient) continue;
       const flags = stmt.declarationList.flags;
-      const isBlockScoped =
-        (flags & ts.NodeFlags.Let) !== 0 || (flags & ts.NodeFlags.Const) !== 0;
+      const isBlockScoped = (flags & ts.NodeFlags.BlockScoped) !== 0;
       if (isBlockScoped) {
         for (const decl of stmt.declarationList.declarations) {
           addBindingName(decl.name, valueSet);
@@ -452,7 +517,7 @@ function createChildScopes(node) {
   ) {
     if (node.initializer && ts.isVariableDeclarationList(node.initializer)) {
       const flags = node.initializer.flags;
-      if ((flags & ts.NodeFlags.Let) !== 0 || (flags & ts.NodeFlags.Const) !== 0) {
+      if ((flags & ts.NodeFlags.BlockScoped) !== 0) {
         for (const decl of node.initializer.declarations) {
           addBindingName(decl.name, valueScope);
         }
@@ -514,6 +579,9 @@ function isTypePosition(node) {
   while (cur && cur.parent) {
     const parent = cur.parent;
     if (ts.isTypeQueryNode(parent)) {
+      return false;
+    }
+    if (ts.isTypePredicateNode(parent) && parent.parameterName === cur) {
       return false;
     }
     if (ts.isQualifiedName(parent)) {
@@ -639,6 +707,17 @@ export function analyzeIsolatedFile(
     violations.add(`line ${line + 1}: ${message}`);
   };
 
+  const rootBase = path.resolve(engineDir, '..', '..');
+
+  const getGlobalPropViolationKind = (propName) => {
+    if (!propName) return null;
+    if (FORBIDDEN_BROWSER_GLOBALS.has(propName)) return 'browser/DOM global';
+    if (FORBIDDEN_DYNAMIC_EXEC_GLOBALS.has(propName)) return 'dynamic code execution global';
+    if (!isTestFile && FORBIDDEN_NODE_PROD_GLOBALS.has(propName)) return 'Node-only global';
+    if (!isTestFile && propName === 'crypto') return 'non-deterministic Web Crypto global';
+    return null;
+  };
+
   const checkModuleSpecifier = (node, specifier, kindLabel) => {
     if (!specifier) return;
     for (const pkg of FORBIDDEN_PACKAGES) {
@@ -647,19 +726,26 @@ export function analyzeIsolatedFile(
         return;
       }
     }
-    if (!isTestFile && (specifier.startsWith('node:') || NODE_BUILTIN_MODULES.has(specifier))) {
+    if (/^(?:file|data):/i.test(specifier)) {
+      record(node, `forbidden URI scheme ${kindLabel} '${specifier}'`);
+      return;
+    }
+    if (!isTestFile && (/^node:/i.test(specifier) || NODE_BUILTIN_MODULES.has(specifier))) {
       record(
         node,
         `forbidden Node built-in ${kindLabel} '${specifier}' in browser-targeted ${areaLabel}`,
       );
       return;
     }
-    if (specifier.startsWith('file:')) {
-      record(node, `forbidden file: URL ${kindLabel} '${specifier}'`);
-      return;
-    }
     if (/\.(?:tsx|jsx)(?:[?#].*)?$/i.test(specifier)) {
       record(node, `forbidden JSX/TSX ${kindLabel} '${specifier}'`);
+      return;
+    }
+    if (!isTestFile && /\.(?:test|spec)\.[cm]?[jt]sx?(?:[?#].*)?$/i.test(specifier)) {
+      record(
+        node,
+        `forbidden test module ${kindLabel} '${specifier}' in browser-targeted ${areaLabel}`,
+      );
       return;
     }
     if (specifier.startsWith('.')) {
@@ -671,7 +757,7 @@ export function analyzeIsolatedFile(
         );
       }
     } else if (specifier.startsWith('/')) {
-      const resolved = path.resolve(REPO_ROOT, specifier.slice(1));
+      const resolved = path.resolve(rootBase, specifier.slice(1));
       if (!isInsideDir(resolved, engineDir) && !isInsideDir(resolved, dataDir)) {
         record(
           node,
@@ -692,12 +778,16 @@ export function analyzeIsolatedFile(
       if (!propName) continue;
       if (rootKind === 'math' && propName === 'random') {
         record(elem, 'forbidden destructuring of Math.random');
+      } else if (rootKind === 'crypto' && FORBIDDEN_CRYPTO_METHODS.has(propName)) {
+        record(elem, `forbidden destructuring of crypto.${propName}`);
       } else if (rootKind === 'global') {
-        if (FORBIDDEN_BROWSER_GLOBALS.has(propName)) {
+        if (getGlobalPropViolationKind(propName)) {
           record(elem, `forbidden destructuring of globalThis.${propName}`);
         }
         if (propName === 'Math' && ts.isObjectBindingPattern(elem.name)) {
           checkBindingPattern(elem.name, 'math');
+        } else if (propName === 'crypto' && ts.isObjectBindingPattern(elem.name)) {
+          checkBindingPattern(elem.name, 'crypto');
         } else if (GLOBAL_OBJECT_ALIASES.has(propName) && ts.isObjectBindingPattern(elem.name)) {
           checkBindingPattern(elem.name, 'global');
         }
@@ -726,12 +816,20 @@ export function analyzeIsolatedFile(
       if (!propName) continue;
       if (rootKind === 'math' && propName === 'random') {
         record(prop, 'forbidden destructuring assignment of Math.random');
+      } else if (rootKind === 'crypto' && FORBIDDEN_CRYPTO_METHODS.has(propName)) {
+        record(prop, `forbidden destructuring assignment of crypto.${propName}`);
       } else if (rootKind === 'global') {
-        if (FORBIDDEN_BROWSER_GLOBALS.has(propName)) {
+        if (getGlobalPropViolationKind(propName)) {
           record(prop, `forbidden destructuring assignment of globalThis.${propName}`);
         }
         if (propName === 'Math' && nestedTarget && ts.isObjectLiteralExpression(nestedTarget)) {
           checkAssignmentObject(nestedTarget, 'math');
+        } else if (
+          propName === 'crypto' &&
+          nestedTarget &&
+          ts.isObjectLiteralExpression(nestedTarget)
+        ) {
+          checkAssignmentObject(nestedTarget, 'crypto');
         } else if (
           GLOBAL_OBJECT_ALIASES.has(propName) &&
           nestedTarget &&
@@ -765,16 +863,25 @@ export function analyzeIsolatedFile(
     // 2. Dynamic import(...), require(...), and Reflect.get(...)
     if (ts.isCallExpression(node)) {
       const callee = unwrapExpr(node.expression);
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length >= 1) {
-        checkModuleSpecifier(node, extractStaticString(node.arguments[0]), 'dynamic import');
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const spec = node.arguments.length >= 1 ? extractStaticString(node.arguments[0]) : null;
+        if (spec === null) {
+          record(node, 'forbidden non-static dynamic import()');
+        } else {
+          checkModuleSpecifier(node, spec, 'dynamic import');
+        }
       } else if (
         callee &&
         ts.isIdentifier(callee) &&
         callee.text === 'require' &&
-        !isShadowed('require', valueScopeStack) &&
-        node.arguments.length >= 1
+        !isShadowed('require', valueScopeStack)
       ) {
-        checkModuleSpecifier(node, extractStaticString(node.arguments[0]), 'require');
+        const spec = node.arguments.length >= 1 ? extractStaticString(node.arguments[0]) : null;
+        if (spec === null) {
+          record(node, 'forbidden non-static require()');
+        } else {
+          checkModuleSpecifier(node, spec, 'require');
+        }
       } else if (isReflectGet(node, valueScopeStack) && node.arguments.length >= 2) {
         const target = node.arguments[0];
         const key = extractStaticString(node.arguments[1]);
@@ -782,60 +889,94 @@ export function analyzeIsolatedFile(
           record(node, 'forbidden Math.random access via Reflect.get');
         } else if (
           key &&
-          FORBIDDEN_BROWSER_GLOBALS.has(key) &&
-          isGlobalThisRef(target, valueScopeStack)
+          FORBIDDEN_CRYPTO_METHODS.has(key) &&
+          isCryptoRef(target, valueScopeStack)
         ) {
-          const isAllowedTypeofProbe =
-            isTestFile &&
-            isExactGlobalThisIdentifier(target, valueScopeStack) &&
-            ts.isTypeOfExpression(unwrapParentParens(node));
-          if (!isAllowedTypeofProbe) {
+          record(node, `forbidden crypto.${key} access via Reflect.get`);
+        } else if (key && isGlobalThisRef(target, valueScopeStack)) {
+          if (
+            GLOBAL_OBJECT_ALIASES.has(key) ||
+            key === 'Math' ||
+            key === 'crypto' ||
+            FORBIDDEN_DYNAMIC_EXEC_GLOBALS.has(key) ||
+            (!isTestFile && FORBIDDEN_NODE_PROD_GLOBALS.has(key))
+          ) {
             record(node, `forbidden globalThis.${key} access via Reflect.get`);
+          } else if (FORBIDDEN_BROWSER_GLOBALS.has(key)) {
+            const isAllowedTypeofProbe =
+              isTestFile &&
+              isExactGlobalThisIdentifier(target, valueScopeStack) &&
+              ts.isTypeOfExpression(unwrapParentParens(node));
+            if (!isAllowedTypeofProbe) {
+              record(node, `forbidden globalThis.${key} access via Reflect.get`);
+            }
           }
+        } else if (
+          key === null &&
+          (isGlobalThisRef(target, valueScopeStack) ||
+            isMathRef(target, valueScopeStack) ||
+            isCryptoRef(target, valueScopeStack))
+        ) {
+          record(node, 'forbidden dynamic Reflect.get access on restricted global object');
         }
       }
     }
 
-    // 3. Property access: Math.random & globalThis/global/self.<browserGlobal>
+    // 3. Property access: Math.random, crypto.randomUUID/getRandomValues & globalThis.<forbidden>
     if (ts.isPropertyAccessExpression(node)) {
       if (node.name.text === 'random' && isMathRef(node.expression, valueScopeStack)) {
         record(node, 'forbidden Math.random reference');
       } else if (
-        FORBIDDEN_BROWSER_GLOBALS.has(node.name.text) &&
+        FORBIDDEN_CRYPTO_METHODS.has(node.name.text) &&
+        isCryptoRef(node.expression, valueScopeStack)
+      ) {
+        record(node, `forbidden crypto.${node.name.text} reference`);
+      } else if (
+        getGlobalPropViolationKind(node.name.text) &&
         isGlobalThisRef(node.expression, valueScopeStack)
       ) {
         record(node, `forbidden globalThis.${node.name.text} access`);
       }
     }
 
-    // 4. Element access: Math['random'] & globalThis['window' | 'document' | ...]
+    // 4. Element access: Math['random'], crypto['randomUUID'] & globalThis['<forbidden>']
     if (ts.isElementAccessExpression(node)) {
       const key = extractStaticString(node.argumentExpression);
       if (key === 'random' && isMathRef(node.expression, valueScopeStack)) {
         record(node, "forbidden Math['random'] access");
       } else if (
         key &&
-        FORBIDDEN_BROWSER_GLOBALS.has(key) &&
+        FORBIDDEN_CRYPTO_METHODS.has(key) &&
+        isCryptoRef(node.expression, valueScopeStack)
+      ) {
+        record(node, `forbidden crypto['${key}'] access`);
+      } else if (
+        key &&
+        getGlobalPropViolationKind(key) &&
         isGlobalThisRef(node.expression, valueScopeStack)
       ) {
         record(node, `forbidden globalThis['${key}'] access`);
       }
     }
 
-    // 5. Object destructuring from Math or globalThis (VariableDeclaration & Parameter defaults)
+    // 5. Object destructuring from Math, crypto, or globalThis (VariableDeclaration, Parameter & BindingElement defaults)
     if (
-      (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
+      (ts.isVariableDeclaration(node) ||
+        ts.isParameter(node) ||
+        ts.isBindingElement(node)) &&
       node.initializer &&
       ts.isObjectBindingPattern(node.name)
     ) {
       if (isMathRef(node.initializer, valueScopeStack)) {
         checkBindingPattern(node.name, 'math');
+      } else if (isCryptoRef(node.initializer, valueScopeStack)) {
+        checkBindingPattern(node.name, 'crypto');
       } else if (isGlobalThisRef(node.initializer, valueScopeStack)) {
         checkBindingPattern(node.name, 'global');
       }
     }
 
-    // 6. Object assignment destructuring from Math or globalThis: ({ random } = Math)
+    // 6. Object assignment destructuring from Math, crypto, or globalThis: ({ random } = Math)
     if (
       ts.isBinaryExpression(node) &&
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken
@@ -844,43 +985,65 @@ export function analyzeIsolatedFile(
       if (lhs && ts.isObjectLiteralExpression(lhs)) {
         if (isMathRef(node.right, valueScopeStack)) {
           checkAssignmentObject(lhs, 'math');
+        } else if (isCryptoRef(node.right, valueScopeStack)) {
+          checkAssignmentObject(lhs, 'crypto');
         } else if (isGlobalThisRef(node.right, valueScopeStack)) {
           checkAssignmentObject(lhs, 'global');
         }
       }
     }
 
-    // 7. Qualified TypeQueryNode: typeof globalThis.window / typeof Math.random
+    // 7. Qualified TypeQueryNode: typeof globalThis.<forbidden> / typeof Math.random / typeof crypto.<method>
     if (ts.isTypeQueryNode(node) && ts.isQualifiedName(node.exprName)) {
       const parts = flattenEntityName(node.exprName);
       const root = parts[0];
       if (root && !isShadowed(root, valueScopeStack)) {
         if (root === 'Math' && parts[1] === 'random') {
           record(node, 'forbidden Math.random type query');
+        } else if (root === 'crypto' && parts[1] && FORBIDDEN_CRYPTO_METHODS.has(parts[1])) {
+          record(node, `forbidden crypto.${parts[1]} type query`);
         } else if (GLOBAL_OBJECT_ALIASES.has(root)) {
           let idx = 1;
           while (idx < parts.length && GLOBAL_OBJECT_ALIASES.has(parts[idx])) {
+            if (FORBIDDEN_BROWSER_GLOBALS.has(parts[idx])) {
+              record(node, `forbidden globalThis.${parts[idx]} type query`);
+            }
             idx += 1;
           }
           const prop = parts[idx];
-          if (prop && FORBIDDEN_BROWSER_GLOBALS.has(prop)) {
-            record(node, `forbidden globalThis.${prop} type query`);
-          } else if (prop === 'Math' && parts[idx + 1] === 'random') {
-            record(node, 'forbidden Math.random type query');
+          if (prop) {
+            if (getGlobalPropViolationKind(prop)) {
+              record(node, `forbidden globalThis.${prop} type query`);
+            } else if (prop === 'Math' && parts[idx + 1] === 'random') {
+              record(node, 'forbidden Math.random type query');
+            } else if (
+              prop === 'crypto' &&
+              parts[idx + 1] &&
+              FORBIDDEN_CRYPTO_METHODS.has(parts[idx + 1])
+            ) {
+              record(node, `forbidden crypto.${parts[idx + 1]} type query`);
+            }
           }
         }
       }
     }
 
-    // 8. Unshadowed browser/DOM global identifier references (value vs type scope)
-    if (
-      ts.isIdentifier(node) &&
-      FORBIDDEN_BROWSER_GLOBALS.has(node.text) &&
-      !isNonReferenceIdentifier(node)
-    ) {
-      const activeStack = isTypePosition(node) ? typeScopeStack : valueScopeStack;
-      if (!isShadowed(node.text, activeStack)) {
-        record(node, `forbidden browser/DOM global '${node.text}'`);
+    // 8. Unshadowed browser/DOM, Node-only prod, and dynamic code execution global identifier references
+    if (ts.isIdentifier(node) && !isNonReferenceIdentifier(node)) {
+      if (FORBIDDEN_BROWSER_GLOBALS.has(node.text)) {
+        const activeStack = isTypePosition(node) ? typeScopeStack : valueScopeStack;
+        if (!isShadowed(node.text, activeStack)) {
+          record(node, `forbidden browser/DOM global '${node.text}'`);
+        }
+      } else if (!isTestFile && FORBIDDEN_NODE_PROD_GLOBALS.has(node.text)) {
+        const activeStack = isTypePosition(node) ? typeScopeStack : valueScopeStack;
+        if (!isShadowed(node.text, activeStack)) {
+          record(node, `forbidden Node-only global '${node.text}' in browser-targeted ${areaLabel}`);
+        }
+      } else if (FORBIDDEN_DYNAMIC_EXEC_GLOBALS.has(node.text) && !isTypePosition(node)) {
+        if (!isShadowed(node.text, valueScopeStack)) {
+          record(node, `forbidden dynamic code execution global '${node.text}'`);
+        }
       }
     }
 

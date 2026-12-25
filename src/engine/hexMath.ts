@@ -53,7 +53,8 @@ export interface RiverSymmetryViolation {
     | 'out_of_bounds'
     | 'missing_reciprocal_edge'
     | 'impassable_hex'
-    | 'mismatched_river_name';
+    | 'mismatched_river_name'
+    | 'orphaned_river_name';
 }
 
 export interface ReachableHexEntry {
@@ -269,6 +270,9 @@ export function getNeighbors(coord: HexCoord): NeighborEntry[] {
 }
 
 export function getDirectionBetween(from: HexCoord, to: HexCoord): HexDirection | null {
+  if (!isInBounds(from.col, from.row) || !isInBounds(to.col, to.row)) {
+    return null;
+  }
   const a = oddQToAxial(from.col, from.row);
   const b = oddQToAxial(to.col, to.row);
   const dq = b.q - a.q;
@@ -329,12 +333,25 @@ export function validateRiverSymmetry(hexes: readonly HexTile[]): RiverSymmetryV
       } else {
         const nameA = tile.riverNames?.[dir];
         const nameB = neighbor.riverNames?.[opp];
-        if (nameA !== undefined && nameB !== undefined && nameA !== nameB) {
+        if ((nameA !== undefined || nameB !== undefined) && nameA !== nameB) {
           violations.push({
             col: tile.col,
             row: tile.row,
             dir,
             reason: 'mismatched_river_name',
+          });
+        }
+      }
+    }
+
+    if (tile.riverNames !== undefined) {
+      for (const dir of HEX_DIRECTIONS) {
+        if (tile.riverNames[dir] !== undefined && !tile.riverEdges.includes(dir)) {
+          violations.push({
+            col: tile.col,
+            row: tile.row,
+            dir,
+            reason: 'orphaned_river_name',
           });
         }
       }
@@ -530,11 +547,17 @@ export function getMovementStepCost(
   side: Side,
   moveClass: 'inf' | 'arm',
 ): number {
-  if (getDirectionBetween(from, to) === null) {
+  if (!isInBounds(from.col, from.row) || getDirectionBetween(from, to) === null) {
     return Infinity;
   }
+  const fromHex = getHex(state.hexes, from.col, from.row);
   const toHex = getHex(state.hexes, to.col, to.row);
-  if (toHex === undefined || !isPassableTerrain(toHex.terrain)) {
+  if (
+    fromHex === undefined ||
+    !isPassableTerrain(fromHex.terrain) ||
+    toHex === undefined ||
+    !isPassableTerrain(toHex.terrain)
+  ) {
     return Infinity;
   }
   const enemy = opposingSide(side);
@@ -603,7 +626,7 @@ export function getEffectiveDivisionMP(
   if (parentCorps.posture === 'refit') {
     return 0;
   }
-  if (division.moveBase <= 0) {
+  if (!Number.isFinite(division.moveBase) || division.moveBase <= 0) {
     return 0;
   }
 
@@ -666,7 +689,11 @@ function runMovementDijkstra(
   canStopAt: (coord: HexCoord) => boolean,
 ): Map<string, ReachableHexEntry> {
   const results = new Map<string, ReachableHexEntry>();
-  if (maxMp <= 0 || !isInBounds(start.col, start.row)) {
+  if (!Number.isFinite(maxMp) || maxMp <= 0 || !isInBounds(start.col, start.row)) {
+    return results;
+  }
+  const startHex = getHex(state.hexes, start.col, start.row);
+  if (startHex === undefined || !isPassableTerrain(startHex.terrain)) {
     return results;
   }
 
@@ -792,15 +819,26 @@ export function findShortestPath(
   moveClass: 'inf' | 'arm',
   maxCost = Infinity,
 ): ShortestPathResult | null {
-  if (!isInBounds(start.col, start.row) || !isInBounds(target.col, target.row)) {
+  if (
+    Number.isNaN(maxCost) ||
+    maxCost < 0 ||
+    !isInBounds(start.col, start.row) ||
+    !isInBounds(target.col, target.row)
+  ) {
+    return null;
+  }
+  const startHex = getHex(state.hexes, start.col, start.row);
+  const targetHex = getHex(state.hexes, target.col, target.row);
+  if (
+    startHex === undefined ||
+    !isPassableTerrain(startHex.terrain) ||
+    targetHex === undefined ||
+    !isPassableTerrain(targetHex.terrain)
+  ) {
     return null;
   }
   if (start.col === target.col && start.row === target.row) {
     return { path: [{ col: start.col, row: start.row }], cost: 0 };
-  }
-  const targetHex = getHex(state.hexes, target.col, target.row);
-  if (targetHex === undefined || !isPassableTerrain(targetHex.terrain)) {
-    return null;
   }
 
   const startKey = hexKey(start.col, start.row);
@@ -866,7 +904,8 @@ export function isScheldtCleared(state: Pick<CampaignState, 'hexes' | 'corps'>):
     return Boolean(
       tile !== undefined &&
         tile.owner === 'allies' &&
-        getActiveDivisionsAt(state, coord, 'axis').length === 0,
+        getActiveDivisionsAt(state, coord, 'axis').length === 0 &&
+        getCorpsHQsAt(state, coord, 'axis').length === 0,
     );
   });
 }
@@ -883,6 +922,7 @@ export function updateAntwerpPortStatus(state: Pick<CampaignState, 'hexes' | 'co
   const active =
     antwerp.owner === 'allies' &&
     getActiveDivisionsAt(state, ANTWERP_HEX, 'axis').length === 0 &&
+    getCorpsHQsAt(state, ANTWERP_HEX, 'axis').length === 0 &&
     isScheldtCleared(state);
   antwerp.portActive = active;
   return active;
@@ -898,11 +938,17 @@ export function getSupplyStepCost(
   to: HexCoord,
   side: Side,
 ): number {
-  if (getDirectionBetween(from, to) === null) {
+  if (!isInBounds(from.col, from.row) || getDirectionBetween(from, to) === null) {
     return Infinity;
   }
+  const fromHex = getHex(state.hexes, from.col, from.row);
   const toHex = getHex(state.hexes, to.col, to.row);
-  if (toHex === undefined || !isPassableTerrain(toHex.terrain)) {
+  if (
+    fromHex === undefined ||
+    !isPassableTerrain(fromHex.terrain) ||
+    toHex === undefined ||
+    !isPassableTerrain(toHex.terrain)
+  ) {
     return Infinity;
   }
 
@@ -992,7 +1038,12 @@ export function computeSupplyDistances(state: CampaignState, side: Side): Map<st
   for (const tile of state.hexes) {
     if (!isPassableTerrain(tile.terrain)) continue;
     if (tile.owner !== side) continue;
-    if (getActiveDivisionsAt(state, tile, enemy).length > 0) continue;
+    if (
+      getActiveDivisionsAt(state, tile, enemy).length > 0 ||
+      getCorpsHQsAt(state, tile, enemy).length > 0
+    ) {
+      continue;
+    }
 
     const isSource =
       side === 'allies'

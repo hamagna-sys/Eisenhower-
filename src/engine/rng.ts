@@ -61,8 +61,8 @@ export class SeededRNG implements RngLike {
 
   nextInt(minInclusive: number, maxInclusive: number): number {
     if (
-      !Number.isInteger(minInclusive) ||
-      !Number.isInteger(maxInclusive) ||
+      !Number.isSafeInteger(minInclusive) ||
+      !Number.isSafeInteger(maxInclusive) ||
       maxInclusive < minInclusive
     ) {
       throw new RangeError(
@@ -88,10 +88,8 @@ export class SeededRNG implements RngLike {
       return min;
     }
     const span = max - min;
-    if (!Number.isFinite(span)) {
-      return min * (1 - u) + max * u;
-    }
-    return min + u * span;
+    const result = Number.isFinite(span) ? min + u * span : min * (1 - u) + max * u;
+    return result >= max ? min : result;
   }
 
   chance(probability: number): boolean {
