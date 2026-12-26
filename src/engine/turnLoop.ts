@@ -49,6 +49,7 @@ import type {
 } from './types.ts';
 import { SeededRNG, canonicalStringify, computeStateHash } from './rng.ts';
 import { applyCommanderConference } from './commanderMeetings.ts';
+import { planCorpsDivisionArrows } from './corpsDirectives.ts';
 import {
   applyPocketAttrition,
   canAddDivisionToCorps,
@@ -3035,6 +3036,31 @@ function executeStandingOrdersStep(
             events,
           );
           movedAny = true;
+        }
+      }
+
+      // Queue personality/posture-aware Corps Commander assaults for divisions blocking the objective
+      const plannedArrows = planCorpsDivisionArrows(state, corps, mpPenalty);
+      const attacksByTarget = new Map<string, { target: HexCoord; divIds: string[] }>();
+      for (const arrow of plannedArrows.arrows) {
+        if (arrow.kind !== 'attack') continue;
+        if (isDivisionInPendingAttacks(state, arrow.divisionId)) continue;
+        const tKey = hexKey(arrow.to.col, arrow.to.row);
+        const existing = attacksByTarget.get(tKey);
+        if (existing !== undefined) {
+          existing.divIds.push(arrow.divisionId);
+        } else {
+          attacksByTarget.set(tKey, { target: arrow.to, divIds: [arrow.divisionId] });
+        }
+      }
+      for (const group of attacksByTarget.values()) {
+        const check = validateAttackOrder(state, group.divIds, group.target);
+        if (check.ok) {
+          state.pendingAttacks.push({
+            attackerDivisionIds: [...group.divIds],
+            targetCol: group.target.col,
+            targetRow: group.target.row,
+          });
         }
       }
 

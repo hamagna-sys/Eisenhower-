@@ -23,9 +23,6 @@ import {
   getCorpsHQsAt,
   getEffectiveDivisionMP,
   getHex,
-  getNeighbors,
-  getReachableHQHexes,
-  getReachableHexes,
   getSupplyTraceRange,
   hexDistance,
   hexKey,
@@ -66,6 +63,11 @@ import {
 } from './ui/saveStorage.ts';
 import type { SavedCampaignSummary } from './ui/saveStorage.ts';
 import { getScheduledCommanderConference } from './engine/commanderMeetings.ts';
+import {
+  computeAllCorpsDirectiveArrows,
+  countActiveCorpsDirectives,
+  pickExploitObjectiveForCorps,
+} from './engine/corpsDirectives.ts';
 import { CommanderMeetingModal } from './ui/CommanderMeetingModal.tsx';
 import type { CommanderMeetingMode } from './ui/CommanderMeetingModal.tsx';
 import { SitrepModal } from './ui/SitrepModal.tsx';
@@ -405,10 +407,20 @@ export function App() {
   const [meetingReturnSeat, setMeetingReturnSeat] = useState<StaffSeatId | null>(null);
   const [commanderMeetingMode, setCommanderMeetingMode] =
     useState<CommanderMeetingMode>('conference');
+  const [pendingBriefingPause, setPendingBriefingPause] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(boot.statusNotice);
   const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
 
   const turnStartLogIndexRef = useRef<number>(boot.campaignState?.battleLog.length ?? 0);
+  const briefingPauseTimerRef = useRef<number | null>(null);
+
+  const cancelBriefingPauseTimer = useCallback(() => {
+    if (briefingPauseTimerRef.current !== null) {
+      window.clearTimeout(briefingPauseTimerRef.current);
+      briefingPauseTimerRef.current = null;
+    }
+    setPendingBriefingPause(false);
+  }, []);
 
   const focusNonceRef = useRef<number>(1);
   const nextFocusNonce = useCallback(() => {
@@ -640,82 +652,29 @@ export function App() {
     return publicView.corps.find((c) => c.id === selection.corpsId) ?? null;
   }, [publicView, selection.corpsId]);
 
-  const isAnyHexPickActive =
-    pickingStandingOrderCorpsId !== null ||
-    pickingAirborneDrop !== null ||
-    pickingStrategicAir !== null;
-
   const isOperationalPhase =
     publicView !== null &&
     publicView.outcome.status === 'in_progress' &&
     publicView.phase === 'OPERATIONAL';
 
-  // Live Reachable Movement Hexes (Allied Division OR Allied Corps HQ — Phase 2 OPERATIONAL ONLY)
-  const reachableHexes = useMemo<ReadonlyMap<string, ReachableHexEntry>>(() => {
-    if (campaignState === null || isAnyHexPickActive || !isOperationalPhase) {
-      return new Map<string, ReachableHexEntry>();
-    }
-    if (selectedDivisionEntry !== null && selectedDivisionEntry.division.side === 'allies') {
-      const { division, corps } = selectedDivisionEntry;
-      if (pendingAttackerIds.has(division.id)) {
-        return new Map<string, ReachableHexEntry>();
-      }
-      return getReachableHexes(campaignState, division, corps);
-    }
-    if (
-      selectedDivisionEntry === null &&
-      selectedCorps !== null &&
-      selectedCorps.side === 'allies'
-    ) {
-      return getReachableHQHexes(campaignState, selectedCorps);
-    }
-    return new Map<string, ReachableHexEntry>();
-  }, [
-    campaignState,
-    isAnyHexPickActive,
-    isOperationalPhase,
-    pendingAttackerIds,
-    selectedCorps,
-    selectedDivisionEntry,
-  ]);
+  // Live Per-Division Blue (Move) & Red (Attack) Corps Preview Arrows (V2 #3 + #7)
+  const corpsOrderArrows = useMemo(
+    () => (campaignState !== null ? computeAllCorpsDirectiveArrows(campaignState) : []),
+    [campaignState],
+  );
 
-  // Live Attackable Adjacent Enemy Hexes for selected Allied Division (Phase 2 OPERATIONAL ONLY)
-  const attackableHexKeys = useMemo<ReadonlySet<string>>(() => {
-    const keys = new Set<string>();
-    if (campaignState === null || isAnyHexPickActive || !isOperationalPhase) {
-      return keys;
-    }
-    if (selectedDivisionEntry === null || selectedDivisionEntry.division.side !== 'allies') {
-      return keys;
-    }
-    const { division, corps } = selectedDivisionEntry;
-    if (
-      division.hasAttacked ||
-      pendingAttackerIds.has(division.id) ||
-      corps.posture === 'hold' ||
-      corps.posture === 'refit'
-    ) {
-      return keys;
-    }
+  const activeCorpsDirectiveCount = useMemo(
+    () => (publicView !== null ? countActiveCorpsDirectives(publicView) : 0),
+    [publicView],
+  );
 
-    for (const { coord } of getNeighbors(division)) {
-      const hasAxisUnit =
-        getActiveDivisionsAt(campaignState, coord, 'axis').length > 0 ||
-        getCorpsHQsAt(campaignState, coord, 'axis').length > 0;
-      if (!hasAxisUnit) continue;
-      const check = validateAttackOrder(campaignState, [division.id], coord);
-      if (check.ok) {
-        keys.add(hexKey(coord.col, coord.row));
-      }
-    }
-    return keys;
-  }, [
-    campaignState,
-    isAnyHexPickActive,
-    isOperationalPhase,
-    pendingAttackerIds,
-    selectedDivisionEntry,
-  ]);
+  // Pure Corps-Commander Directives (V2 #7): manual division movement & attack hex highlights are disabled
+  const reachableHexes = useMemo<ReadonlyMap<string, ReachableHexEntry>>(
+    () => new Map<string, ReachableHexEntry>(),
+    [],
+  );
+
+  const attackableHexKeys = useMemo<ReadonlySet<string>>(() => new Set<string>(), []);
 
   // Live Combat Odds Preview (supports multi-division converging attacks — Phase 2 OPERATIONAL ONLY)
   const attackPreview = useMemo<ActiveAttackPreview | null>(() => {
@@ -1080,55 +1039,34 @@ export function App() {
         return;
       }
 
-      const key = hexKey(coord.col, coord.row);
-
-      // 4. Attackable adjacent enemy hex -> open Odds Preview Strip
+      // 4. Direct Map-Tap Plotting (V2 #3 + #7): when an Allied Corps is selected, tapping any
+      //    passable hex plots that hex as the Corps' objective & previews Blue/Red per-division arrows
       if (
-        selectedDivisionEntry !== null &&
-        selectedDivisionEntry.division.side === 'allies' &&
-        attackableHexKeys.has(key)
+        selectedDivisionEntry === null &&
+        selectedCorps !== null &&
+        selectedCorps.side === 'allies'
       ) {
-        setPreviewDraft({
-          targetCoord: coord,
-          attackerIds: [selectedDivisionEntry.division.id],
-        });
-        setStatusNotice(null);
+        if (!isPassableTerrain(tile.terrain)) {
+          setStatusNotice('Select a passable land hex for Corps objective.');
+          return;
+        }
+        if (!isOperationalPhase) {
+          setStatusNotice(
+            'Phase 1 (Command & Logistics): Tap BEGIN OPS → before plotting Corps objectives.',
+          );
+          return;
+        }
+        dispatchOperationalOrder(
+          {
+            type: 'SET_CORPS_STANDING_ORDER',
+            side: 'allies',
+            corpsId: selectedCorps.id,
+            standingOrder: 'advance_to_hex',
+            target: coord,
+          },
+          `${selectedCorps.name} objective plotted → (${String(coord.col)},${String(coord.row)})${tile.cityName !== undefined ? ` ${tile.cityName}` : ''}. Tap EXECUTE ORDERS to run.`,
+        );
         return;
-      }
-
-      // 5. Reachable movement hex -> execute MOVE_DIVISION or MOVE_CORPS_HQ
-      if (reachableHexes.has(key)) {
-        if (selectedDivisionEntry !== null && selectedDivisionEntry.division.side === 'allies') {
-          setPreviewDraft(null);
-          dispatchOperationalOrder(
-            {
-              type: 'MOVE_DIVISION',
-              side: 'allies',
-              divisionId: selectedDivisionEntry.division.id,
-              targetCol: coord.col,
-              targetRow: coord.row,
-            },
-            `${formatShortDivChip(selectedDivisionEntry.division.name)} moved to (${String(coord.col)},${String(coord.row)}).`,
-          );
-          return;
-        }
-        if (
-          selectedDivisionEntry === null &&
-          selectedCorps !== null &&
-          selectedCorps.side === 'allies'
-        ) {
-          dispatchOperationalOrder(
-            {
-              type: 'MOVE_CORPS_HQ',
-              side: 'allies',
-              corpsId: selectedCorps.id,
-              targetCol: coord.col,
-              targetRow: coord.row,
-            },
-            `${selectedCorps.name} HQ relocated to (${String(coord.col)},${String(coord.row)}).`,
-          );
-          return;
-        }
       }
 
       // 6. Select unit on tapped hex (friendly first, then revealed enemy)
@@ -1266,6 +1204,37 @@ export function App() {
     [dispatchOperationalOrder, handleStartStandingOrderPick],
   );
 
+  const handleExploitCorps = useCallback(
+    (corpsId: string) => {
+      if (campaignState === null) return;
+      if (!isOperationalPhase) {
+        setStatusNotice(
+          'Phase 1 (Command & Logistics): Tap BEGIN OPS → before plotting Corps directives.',
+        );
+        return;
+      }
+      const corps = campaignState.corps.find((c) => c.id === corpsId && c.side === 'allies');
+      if (corps === undefined) return;
+      const target = pickExploitObjectiveForCorps(campaignState, corps);
+      if (target === null) {
+        setStatusNotice('No uncaptured objective available for exploitation.');
+        return;
+      }
+      const tile = getHex(campaignState.hexes, target.col, target.row);
+      dispatchOperationalOrder(
+        {
+          type: 'SET_CORPS_STANDING_ORDER',
+          side: 'allies',
+          corpsId,
+          standingOrder: 'advance_to_hex',
+          target,
+        },
+        `${corps.name} EXPLOIT plotted → (${String(target.col)},${String(target.row)})${tile?.cityName !== undefined ? ` ${tile.cityName}` : ''}. Tap EXECUTE ORDERS to run.`,
+      );
+    },
+    [campaignState, dispatchOperationalOrder, isOperationalPhase],
+  );
+
   const handleAdvanceToOperational = useCallback(() => {
     if (campaignState === null || publicView === null) return;
     if (publicView.outcome.status !== 'in_progress') {
@@ -1280,6 +1249,7 @@ export function App() {
     }
     if (campaignState.phase === 'OPERATIONAL') return;
 
+    cancelBriefingPauseTimer();
     const ready = advanceToOperationalIfClear(campaignState, orderHistory);
     setCampaignState(ready.state);
     setOrderHistory(ready.orderHistory);
@@ -1287,9 +1257,16 @@ export function App() {
     setUndoSnapshot(null);
     clearInteractiveModes();
     setStatusNotice(
-      `PHASE 2 (OPERATIONAL) • Turn ${String(ready.state.turn)}: Tap units to move or attack, then END TURN.`,
+      `PHASE 2 (OPERATIONAL) • Turn ${String(ready.state.turn)}: Select a Corps, tap target hexes to plot arrows, then EXECUTE ORDERS.`,
     );
-  }, [campaignState, clearInteractiveModes, orderHistory, publicView, unresolvedDispatch]);
+  }, [
+    campaignState,
+    cancelBriefingPauseTimer,
+    clearInteractiveModes,
+    orderHistory,
+    publicView,
+    unresolvedDispatch,
+  ]);
 
   const handleEndTurn = useCallback(() => {
     if (campaignState === null || publicView === null) return;
@@ -1308,6 +1285,7 @@ export function App() {
       return;
     }
 
+    cancelBriefingPauseTimer();
     const ready = advanceToOperationalIfClear(campaignState, orderHistory);
     const result = endTurn(ready.state);
     const afterEndHistory: readonly OrderPacket[] = [
@@ -1334,18 +1312,32 @@ export function App() {
       setHasUnreadSitrep(true);
       setActiveModal('theater_summary');
       setStatusNotice(nextTurn.state.outcome.reason);
-    } else if (hasUnresolvedCurrentDispatch(nextTurn.state)) {
-      setHasUnreadSitrep(false);
-      setActiveModal('sitrep');
-      setStatusNotice(`Turn ${String(nextTurn.state.turn)}: Priority SHAEF cable received.`);
-    } else {
-      setHasUnreadSitrep(false);
-      setActiveModal('sitrep');
-      setStatusNotice(
-        `Turn ${String(nextTurn.state.turn)} (${formatDisplayDate(nextTurn.state.dateISO)}) • Weather: ${formatWeatherShort(nextTurn.state.weather)}.`,
-      );
+      return;
     }
-  }, [campaignState, clearInteractiveModes, orderHistory, publicView, unresolvedDispatch]);
+
+    // Pause briefly on the map (~1.5s) so the player sees the executed frontline before Morning Meeting opens
+    setHasUnreadSitrep(true);
+    setPendingBriefingPause(true);
+    setStatusNotice(
+      hasUnresolvedCurrentDispatch(nextTurn.state)
+        ? `Orders executed • Turn ${String(nextTurn.state.turn)}: Priority SHAEF cable incoming...`
+        : `Orders executed • Turn ${String(nextTurn.state.turn)} (${formatDisplayDate(nextTurn.state.dateISO)}) • ${formatWeatherShort(nextTurn.state.weather)}.`,
+    );
+    briefingPauseTimerRef.current = window.setTimeout(() => {
+      briefingPauseTimerRef.current = null;
+      setPendingBriefingPause(false);
+      setHasUnreadSitrep(false);
+      setActiveModal((curr) => (curr === 'none' ? 'sitrep' : curr));
+    }, 1500);
+  }, [
+    campaignState,
+    cancelBriefingPauseTimer,
+    clearInteractiveModes,
+    handleAdvanceToOperational,
+    orderHistory,
+    publicView,
+    unresolvedDispatch,
+  ]);
 
   // Co-located Allied units on the selected division's hex (1-tap stack switcher)
   const colocatedAlliedUnits = useMemo(() => {
@@ -1503,6 +1495,24 @@ export function App() {
           </div>
         )}
 
+        {/* Brief Post-Execution Map Pause Bar (1.5s before Morning Staff Meeting opens) */}
+        {pendingBriefingPause && activeModal === 'none' && (
+          <div className="shrink-0 px-2 py-1 bg-[var(--ink-primary)] border-b-[1.5px] border-[var(--ink-primary)] flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                cancelBriefingPauseTimer();
+                setHasUnreadSitrep(false);
+                setActiveModal('sitrep');
+              }}
+              className="min-h-[44px] flex-1 px-2.5 py-1 bg-[#FAF7F0] text-[var(--ink-primary)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:bg-[var(--bg-card)] text-center whitespace-nowrap"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              ORDERS EXECUTED • OPEN MORNING MEETING →
+            </button>
+          </div>
+        )}
+
         {/* 2. Flexible Middle Interactive 30x38 Hex Map Viewport */}
         <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
           <MapViewport
@@ -1518,6 +1528,7 @@ export function App() {
             supplyTraceRange={supplyTraceRange}
             scheldtCleared={scheldtCleared}
             attackPreview={attackPreview}
+            corpsOrderArrows={corpsOrderArrows}
             initialCenterHex={initialCenterHex}
             focusTarget={focusTarget}
             onSelectDivision={handleSelectDivision}
@@ -1562,7 +1573,6 @@ export function App() {
                 ? getEffectiveDivisionMP(campaignState, division, corps)
                 : division.moveBase;
               const remainingMp = Math.max(0, effectiveMp - division.mpSpent);
-              const isQueuedAtk = pendingAttackerIds.has(division.id);
 
               return (
                 <>
@@ -1685,7 +1695,7 @@ export function App() {
                       </div>
                     )}
 
-                  {/* Division Quick Controls Row */}
+                  {/* Division Quick Controls Row (Pure Corps-Level Command) */}
                   {isAllied && (
                     <div className="flex items-center justify-between gap-1.5">
                       <span
@@ -1693,15 +1703,11 @@ export function App() {
                         style={{ fontFamily: 'var(--font-mono)' }}
                       >
                         {!isOperationalPhase
-                          ? 'Phase 1 (HQ/Log): Enter Operational Phase to move or attack.'
-                          : isQueuedAtk
-                            ? 'Committed to queued attack.'
-                            : remainingMp <= 0 && attackableHexKeys.size === 0
-                              ? 'No movement remaining this turn.'
-                              : 'Tap blue hex to move, red hex to attack.'}
+                          ? 'Phase 1 (HQ/Log): Enter Operational Phase to direct Corps.'
+                          : `Reports to ${corps.name} — tap COMMAND CORPS to plot objectives.`}
                       </span>
                       <div className="flex items-center gap-1 shrink-0">
-                        {!isOperationalPhase && (
+                        {!isOperationalPhase ? (
                           <button
                             type="button"
                             onClick={handleAdvanceToOperational}
@@ -1710,33 +1716,14 @@ export function App() {
                           >
                             BEGIN OPS →
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSetPosture(
-                              corps.id,
-                              corps.posture === 'hold' ? 'standard' : 'hold',
-                            )
-                          }
-                          aria-pressed={corps.posture === 'hold'}
-                          className={`min-h-[44px] min-w-[44px] px-2 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10px] font-bold uppercase cursor-pointer ${
-                            corps.posture === 'hold'
-                              ? 'bg-[var(--accent-navy)] text-[#FAF7F0]'
-                              : 'bg-[var(--bg-paper)] text-[var(--ink-primary)]'
-                          }`}
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          {corps.posture === 'hold' ? 'DUG IN' : 'DIG IN'}
-                        </button>
-                        {undoSnapshot !== null && (
+                        ) : (
                           <button
                             type="button"
-                            onClick={handleUndo}
-                            className="min-h-[44px] min-w-[44px] px-2 bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10px] font-bold uppercase text-[var(--accent-crimson)] cursor-pointer"
+                            onClick={() => handleSelectCorps(corps.id)}
+                            className="min-h-[44px] min-w-[44px] px-2 bg-[var(--accent-crimson)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10px] font-bold uppercase cursor-pointer hover:brightness-110"
                             style={{ fontFamily: 'var(--font-mono)' }}
                           >
-                            UNDO
+                            COMMAND CORPS
                           </button>
                         )}
                       </div>
@@ -1776,7 +1763,9 @@ export function App() {
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
                       {selectedCorps.side === 'allies'
-                        ? `HQ (${selectedCorps.col},${selectedCorps.row}) • 3-HEX TETHER • TAP BLUE HEX TO MOVE`
+                        ? isOperationalPhase
+                          ? 'TAP ANY HEX ON MAP TO PLOT BLUE/RED ARROWS'
+                          : 'PHASE 1 (HQ/LOG) • TAP BEGIN OPS → TO PLOT DIRECTIVES'
                         : `OB WEST HQ (${selectedCorps.col},${selectedCorps.row}) • G-2 CONTACT`}
                     </div>
                   </div>
@@ -1842,18 +1831,14 @@ export function App() {
                     })}
                   </div>
 
-                  {/* Quick Standing Order Row */}
+                  {/* Quick Corps Directive Row */}
                   <div className="grid grid-cols-4 gap-1">
                     <button
                       type="button"
-                      onClick={() => handleSetStandingOrder(selectedCorps.id, 'advance_to_hex')}
-                      aria-pressed={
-                        selectedCorps.standingOrder === 'advance_to_hex' ||
-                        pickingStandingOrderCorpsId === selectedCorps.id
-                      }
+                      onClick={() => handleExploitCorps(selectedCorps.id)}
+                      aria-pressed={selectedCorps.standingOrder === 'advance_to_hex'}
                       className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
-                        selectedCorps.standingOrder === 'advance_to_hex' ||
-                        pickingStandingOrderCorpsId === selectedCorps.id
+                        selectedCorps.standingOrder === 'advance_to_hex'
                           ? 'bg-[var(--accent-navy)] text-[#FAF7F0]'
                           : 'bg-[var(--bg-paper)] text-[var(--ink-primary)]'
                       }`}
@@ -1861,8 +1846,8 @@ export function App() {
                     >
                       {selectedCorps.standingOrder === 'advance_to_hex' &&
                       selectedCorps.standingOrderTarget !== undefined
-                        ? `ADV (${selectedCorps.standingOrderTarget.col},${selectedCorps.standingOrderTarget.row})`
-                        : 'ADV → HEX'}
+                        ? `OBJ (${selectedCorps.standingOrderTarget.col},${selectedCorps.standingOrderTarget.row})`
+                        : 'EXPLOIT'}
                     </button>
                     <button
                       type="button"
@@ -1875,7 +1860,7 @@ export function App() {
                       }`}
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
-                      HOLD SECT
+                      HOLD LINE
                     </button>
                     <button
                       type="button"
@@ -2025,13 +2010,13 @@ export function App() {
             <button
               type="button"
               onClick={handleEndTurn}
-              className="min-h-[44px] px-1 flex flex-col items-center justify-center bg-[var(--accent-crimson)] text-[#FAF7F0] text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:brightness-110 transition-all"
+              className="min-h-[44px] px-1 flex flex-col items-center justify-center bg-[var(--accent-crimson)] text-[#FAF7F0] text-[10px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:brightness-110 transition-all"
               style={{ fontFamily: 'var(--font-mono)' }}
             >
               <span>
-                {publicView.pendingAttacks.length > 0
-                  ? `END (${String(publicView.pendingAttacks.length)})`
-                  : 'END TURN'}
+                {activeCorpsDirectiveCount > 0
+                  ? `EXECUTE (${String(activeCorpsDirectiveCount)})`
+                  : 'EXECUTE'}
               </span>
             </button>
           ) : (

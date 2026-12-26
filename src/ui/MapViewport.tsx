@@ -29,6 +29,7 @@ import {
   isPassableTerrain,
 } from '../engine/hexMath.ts';
 import type { ReachableHexEntry } from '../engine/hexMath.ts';
+import type { CorpsDivisionArrow } from '../engine/corpsDirectives.ts';
 import { UnitInsignia } from './UnitInsignia.tsx';
 import {
   HEX_SIZE,
@@ -109,6 +110,7 @@ export interface MapViewportProps {
   readonly supplyTraceRange: number;
   readonly scheldtCleared: boolean;
   readonly attackPreview: ActiveAttackPreview | null;
+  readonly corpsOrderArrows?: readonly CorpsDivisionArrow[];
   readonly initialCenterHex?: HexCoord;
   readonly focusRequest?: MapFocusRequest | null;
   readonly focusTarget?: MapFocusTarget | null;
@@ -579,6 +581,7 @@ export function MapViewport(props: MapViewportProps) {
     supplyTraceRange,
     scheldtCleared,
     attackPreview,
+    corpsOrderArrows = [],
     initialCenterHex,
     focusRequest,
     focusTarget = null,
@@ -737,6 +740,7 @@ export function MapViewport(props: MapViewportProps) {
     supplyTraceRange,
     scheldtCleared,
     attackPreview,
+    corpsOrderArrows,
     divisionLookup,
   });
 
@@ -757,6 +761,7 @@ export function MapViewport(props: MapViewportProps) {
     supplyTraceRange,
     scheldtCleared,
     attackPreview,
+    corpsOrderArrows,
     divisionLookup,
   };
 
@@ -1532,7 +1537,7 @@ export function MapViewport(props: MapViewportProps) {
       }
     }
 
-    // 16. Standing Corps Order Advance Arrows
+    // 16. Corps Objective Pins & Per-Division Plotted Blue (Move) / Red (Attack) Preview Arrows
     for (const corps of view.corps) {
       if (
         corps.side !== 'allies' ||
@@ -1543,17 +1548,43 @@ export function MapViewport(props: MapViewportProps) {
       }
       const fromPt = hexToWorld(corps, HEX_SIZE);
       const toPt = hexToWorld(corps.standingOrderTarget, HEX_SIZE);
-      drawArrow(ctx, fromPt, toPt, '#1C355E', 2.4, true, 9);
 
-      // Objective marker ring on target hex
+      // Subtle dashed Corps HQ -> Objective tether
       ctx.save();
-      ctx.strokeStyle = '#1C355E';
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([4, 2]);
+      ctx.strokeStyle = 'rgba(28, 53, 94, 0.45)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
-      ctx.arc(toPt.x, toPt.y, 11, 0, Math.PI * 2);
+      ctx.moveTo(fromPt.x, fromPt.y);
+      ctx.lineTo(toPt.x, toPt.y);
       ctx.stroke();
       ctx.restore();
+
+      // Objective target ring + crosshair on target hex
+      ctx.save();
+      ctx.strokeStyle = '#1C355E';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 2]);
+      ctx.beginPath();
+      ctx.arc(toPt.x, toPt.y, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#1C355E';
+      ctx.beginPath();
+      ctx.arc(toPt.x, toPt.y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Per-division Blue (movement) and Red (attack) plotted arrows
+    for (const arrow of renderInputsRef.current.corpsOrderArrows) {
+      const fromPt = hexToWorld(arrow.from, HEX_SIZE);
+      const toPt = hexToWorld(arrow.to, HEX_SIZE);
+      if (arrow.kind === 'attack') {
+        drawArrow(ctx, fromPt, toPt, '#B91C1C', 3.2, false, 10);
+      } else {
+        drawArrow(ctx, fromPt, toPt, '#1D4ED8', 2.9, false, 9.5);
+      }
     }
 
     // 17. Queued Pending Attack Arrows
@@ -1733,6 +1764,7 @@ export function MapViewport(props: MapViewportProps) {
     supplyTraceRange,
     scheldtCleared,
     attackPreview,
+    corpsOrderArrows,
     drawCanvasNow,
     syncOverlayTransform,
   ]);
