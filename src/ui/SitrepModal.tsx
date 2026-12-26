@@ -290,7 +290,7 @@ export function SitrepModal({ view, onClose, onReplyDispatch }: SitrepModalProps
         )}
 
         {/* Scrollable Dossier Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 flex flex-col gap-3">
+        <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-contain p-2.5 flex flex-col gap-3">
           {/* Victory / Defeat Banner when campaign has ended */}
           {view.outcome.status !== 'in_progress' && (
             <section
@@ -621,7 +621,7 @@ export function SitrepModal({ view, onClose, onReplyDispatch }: SitrepModalProps
                     No operational entries recorded yet.
                   </div>
                 ) : (
-                  <ul className="divide-y divide-[var(--border-hairline)] max-h-[220px] overflow-y-auto">
+                  <ul className="divide-y divide-[var(--border-hairline)] max-h-[220px] overflow-y-auto touch-pan-y overscroll-contain">
                     {newestFirstLog.map((entry, idx) => (
                       <li
                         key={idx}

@@ -308,7 +308,7 @@ export function CorpsDrawer({
         </header>
 
         {/* Intelligence Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 flex flex-col gap-2">
+        <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-contain p-2.5 flex flex-col gap-2">
           <div className="bg-[var(--bg-card)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] p-2.5 flex items-start gap-2.5">
             <CommanderPortrait
               portraitId={portraitId ?? 'ob_west_hq'}
@@ -551,7 +551,7 @@ export function CorpsDrawer({
       )}
 
       {/* Scrollable Tab Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 flex flex-col gap-2.5">
+      <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-contain p-2.5 flex flex-col gap-2.5">
         {/* =============================================================== */}
         {/* TAB 1: UNITS                                                    */}
         {/* =============================================================== */}

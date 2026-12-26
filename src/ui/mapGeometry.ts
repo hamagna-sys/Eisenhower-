@@ -277,6 +277,9 @@ export function getSectorCamera(
   );
 }
 
+export const TAP_SLOP_TOUCH_PX = 14;
+export const TAP_SLOP_MOUSE_PX = 7;
+
 /**
  * Evaluates Semantic Zoom visibility for individual division counters vs Corps HQ overview stacks.
  */
@@ -292,4 +295,61 @@ export function shouldShowDivisions(
     return selectedCorpsId !== null;
   }
   return zoom >= SEMANTIC_ZOOM_THRESHOLD || selectedCorpsId !== null;
+}
+
+/**
+ * Returns true if the Euclidean displacement between pointer-down and current/up coordinates
+ * stays within the tap tolerance (14px for coarse touch input, 7px for fine mouse/pen input).
+ */
+export function isTapDisplacement(
+  start: Point2D,
+  current: Point2D,
+  pointerType: string,
+): boolean {
+  if (
+    !Number.isFinite(start.x) ||
+    !Number.isFinite(start.y) ||
+    !Number.isFinite(current.x) ||
+    !Number.isFinite(current.y)
+  ) {
+    return false;
+  }
+  const threshold = pointerType === 'touch' ? TAP_SLOP_TOUCH_PX : TAP_SLOP_MOUSE_PX;
+  return Math.hypot(current.x - start.x, current.y - start.y) < threshold;
+}
+
+/**
+ * Single-pass focal pinch-zoom + midpoint pan transform.
+ * Keeps the exact world point under `prevMidpoint` anchored directly beneath `nextMidpoint`
+ * while scaling by `nextDistance / prevDistance`, clamping only once at the end to prevent edge jitter.
+ */
+export function computePinchCamera(
+  camera: CameraState,
+  prevMidpoint: Point2D,
+  nextMidpoint: Point2D,
+  prevDistance: number,
+  nextDistance: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  hexSize: number = HEX_SIZE,
+): CameraState {
+  const currentZoom =
+    Number.isFinite(camera.zoom) && camera.zoom > 0 ? camera.zoom : 1;
+  const safePrevDist = Number.isFinite(prevDistance) ? Math.max(12, prevDistance) : 12;
+  const safeNextDist = Number.isFinite(nextDistance) ? Math.max(12, nextDistance) : safePrevDist;
+  const scaleFactor = safeNextDist / safePrevDist;
+  const targetZoom = clamp(currentZoom * scaleFactor, MIN_ZOOM, MAX_ZOOM);
+
+  const worldX = (prevMidpoint.x - camera.x) / currentZoom;
+  const worldY = (prevMidpoint.y - camera.y) / currentZoom;
+
+  const nextX = nextMidpoint.x - worldX * targetZoom;
+  const nextY = nextMidpoint.y - worldY * targetZoom;
+
+  return clampCamera(
+    { x: nextX, y: nextY, zoom: targetZoom },
+    viewportWidth,
+    viewportHeight,
+    hexSize,
+  );
 }

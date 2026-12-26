@@ -325,7 +325,7 @@ export function TurnZeroWizard({
         {/* Scrollable Step Content */}
         <main
           ref={scrollBodyRef}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-2.5 flex flex-col gap-3"
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-contain px-2.5 py-2.5 flex flex-col gap-3"
         >
           {/* Resume Saved Campaign & Collapsible JSON Import (Always visible on Step 1) */}
           {step === 1 && (

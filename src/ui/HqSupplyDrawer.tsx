@@ -564,7 +564,7 @@ export function HqSupplyDrawer({
         <div
           role="tablist"
           aria-label="HQ and Supply sections"
-          className="flex flex-nowrap overflow-x-auto max-w-full bg-[var(--bg-card)] border-b-[1.5px] border-[var(--ink-primary)] shrink-0"
+          className="flex flex-nowrap overflow-x-auto touch-pan-x overscroll-x-contain max-w-full bg-[var(--bg-card)] border-b-[1.5px] border-[var(--ink-primary)] shrink-0"
         >
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -621,7 +621,7 @@ export function HqSupplyDrawer({
         )}
 
         {/* Scrollable Tab Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 flex flex-col gap-3">
+        <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-contain p-2.5 flex flex-col gap-3">
           {/* =============================================================== */}
           {/* TAB 1: SUPPLY (Red Ball Mix + Ports & Scheldt/Antwerp)          */}
           {/* =============================================================== */}

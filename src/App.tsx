@@ -1440,7 +1440,7 @@ export function App() {
         {inspectedCorpsId === null && selectedDivisionEntry !== null && (
           <section
             aria-label="Selected division command bar"
-            className="shrink-0 max-h-[42dvh] overflow-y-auto bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-2 flex flex-col gap-1.5"
+            className="shrink-0 max-h-[42dvh] overflow-y-auto touch-pan-y overscroll-contain bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-2 flex flex-col gap-1.5"
           >
             {(() => {
               const { division, corps } = selectedDivisionEntry;
@@ -1534,7 +1534,7 @@ export function App() {
                   {/* Stack Switcher Row when multiple Allied units share this hex */}
                   {isAllied &&
                     colocatedAlliedUnits.divs.length + colocatedAlliedUnits.hqs.length > 1 && (
-                      <div className="flex flex-nowrap overflow-x-auto items-center gap-1">
+                      <div className="flex flex-nowrap overflow-x-auto touch-pan-x overscroll-x-contain items-center gap-1">
                         <span
                           className="text-[9px] font-bold uppercase text-[var(--ink-secondary)] shrink-0"
                           style={{ fontFamily: 'var(--font-mono)' }}
@@ -1631,7 +1631,7 @@ export function App() {
           selectedCorps !== null && (
             <section
               aria-label="Selected corps headquarters command bar"
-              className="shrink-0 max-h-[42dvh] overflow-y-auto bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-2 flex flex-col gap-1.5"
+              className="shrink-0 max-h-[42dvh] overflow-y-auto touch-pan-y overscroll-contain bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-2 flex flex-col gap-1.5"
             >
               {/* Corps Header */}
               <div className="flex items-center justify-between gap-1.5">
@@ -1783,7 +1783,7 @@ export function App() {
                   </div>
 
                   {/* Attached Division Quick Switcher Chips */}
-                  <div className="flex flex-nowrap overflow-x-auto gap-1">
+                  <div className="flex flex-nowrap overflow-x-auto touch-pan-x overscroll-x-contain gap-1">
                     {selectedCorps.divisions.filter(isActiveDivision).map((div) => (
                       <button
                         key={div.id}
@@ -1968,7 +1968,7 @@ export function App() {
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
+              <div className="flex-1 overflow-y-auto touch-pan-y overscroll-contain p-3 flex flex-col gap-3">
                 {/* Eisenhower Portrait + Theater VP Header */}
                 <div className="bg-[var(--bg-card)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] p-2.5 flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
