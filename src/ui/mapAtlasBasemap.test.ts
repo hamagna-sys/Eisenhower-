@@ -18,8 +18,8 @@ import {
   SECONDARY_TOWNS,
 } from './mapAtlasBasemap.ts';
 
-describe('mapAtlasBasemap — Pure-vector GMT boardgame geometry & helpers', () => {
-  it('builds finite closed land polygons, international borders, biomes, and 18 river polylines', () => {
+describe('mapAtlasBasemap — Zero-blob engraved GMT boardgame geometry & helpers', () => {
+  it('builds finite closed land polygons, international borders, biomes, and 37 river polylines', () => {
     const geo = buildAtlasVectorGeometry();
     assert.ok(geo.mainland.length >= 60, 'mainland polygon should be smoothly subdivided');
     assert.ok(geo.britain.length >= 20, 'britain polygon should be smoothly subdivided');
@@ -36,8 +36,10 @@ describe('mapAtlasBasemap — Pure-vector GMT boardgame geometry & helpers', () 
 
     for (const key of [
       'rhine', 'seine', 'loire', 'rhone', 'meuse', 'moselle',
-      'scheldt', 'waal', 'orne', 'somme', 'marne', 'garonne',
-      'dordogne', 'thames', 'saone', 'main', 'neckar', 'weser',
+      'scheldt', 'waal', 'vire', 'aure', 'orne', 'dives', 'touques', 'risle', 'selune',
+      'somme', 'oise', 'aisne', 'marne', 'yonne', 'lys', 'sambre', 'ourthe', 'roer',
+      'saar', 'ruhr', 'lippe', 'allier', 'isere', 'durance', 'garonne', 'dordogne',
+      'thames', 'saone', 'main', 'neckar', 'weser',
     ]) {
       const river = geo.rivers[key];
       assert.ok(river !== undefined && river.length >= 4, `expected river polyline for ${key}`);
@@ -45,31 +47,19 @@ describe('mapAtlasBasemap — Pure-vector GMT boardgame geometry & helpers', () 
     assert.ok(SECONDARY_TOWNS.length >= 40, 'expected >= 40 secondary historical towns');
   });
 
-  it('ships valid resolution-independent GMT_VECTOR_BASEMAP contour layers for coastlines, forests, bocage, and 3-tier hills', () => {
+  it('ships valid high-precision resolution-independent GMT_VECTOR_BASEMAP coastline contours', () => {
     assert.equal(GMT_VECTOR_BASEMAP.referenceHexSize, 28);
-    assert.ok(GMT_VECTOR_BASEMAP.land.length >= 15, 'expected mainland + Britain + islands');
-    assert.ok(GMT_VECTOR_BASEMAP.forest.length >= 50, 'expected detailed woodland contours');
-    assert.ok(GMT_VECTOR_BASEMAP.hill1.length >= 40, 'expected tier-1 foothill contours');
-    assert.ok(GMT_VECTOR_BASEMAP.hill2.length >= 20, 'expected tier-2 highland contours');
-    assert.ok(GMT_VECTOR_BASEMAP.hill3.length >= 20, 'expected tier-3 alpine peak contours');
-    assert.ok(GMT_VECTOR_BASEMAP.bocage.length >= 40, 'expected bocage contours');
-
-    for (const layer of [
-      GMT_VECTOR_BASEMAP.land,
-      GMT_VECTOR_BASEMAP.bocage,
-      GMT_VECTOR_BASEMAP.hill1,
-      GMT_VECTOR_BASEMAP.hill2,
-      GMT_VECTOR_BASEMAP.hill3,
-      GMT_VECTOR_BASEMAP.forest,
-    ]) {
-      for (const flat of layer) {
-        assert.equal(flat.length % 2, 0, 'flat polygon must have even coordinate count');
-        assert.ok(flat.length >= 8, 'polygon must have at least 4 vertices');
-        for (const v of flat) {
-          assert.ok(Number.isFinite(v), 'all vector coordinates must be finite');
-        }
+    assert.ok(GMT_VECTOR_BASEMAP.land.length >= 20, 'expected mainland + Britain + islands');
+    let totalVertices = 0;
+    for (const flat of GMT_VECTOR_BASEMAP.land) {
+      assert.equal(flat.length % 2, 0, 'flat polygon must have even coordinate count');
+      assert.ok(flat.length >= 8, 'polygon must have at least 4 vertices');
+      totalVertices += flat.length / 2;
+      for (const v of flat) {
+        assert.ok(Number.isFinite(v), 'all vector coordinates must be finite');
       }
     }
+    assert.ok(totalVertices >= 1500, 'expected high-precision traced coastlines (>= 1500 vertices)');
   });
 
   it('produces deterministic hash values in [0, 1) and preserves open endpoints under chaikinSmooth', () => {

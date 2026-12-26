@@ -40,7 +40,9 @@ import {
   drawAlliedSeaSupplyLanes,
   drawGmtVectorBasemap,
   drawLiveCartographicOverlay,
+  drawScreenSpacePaperLinen,
   drawSecondaryHistoricalTowns,
+  drawUrbanCityFootprint,
   getAtlasSectorCaption,
 } from './mapAtlasBasemap.ts';
 import type { AtlasVectorGeometry, Segment2D } from './mapAtlasBasemap.ts';
@@ -1133,6 +1135,11 @@ export function MapViewport(props: MapViewportProps) {
       const isPort = tile.portCapacity > 0;
       const showLabel = isVp || isPort || cam.zoom >= 0.95;
 
+      // Miniature geometric European street-block footprint beneath major cities
+      if ((isVp || tile.cityName !== undefined) && cam.zoom >= 1.05) {
+        drawUrbanCityFootprint(ctx, center.x, center.y, true);
+      }
+
       // City or VP Star Emblem
       if (isVp) {
         ctx.save();
@@ -1359,6 +1366,9 @@ export function MapViewport(props: MapViewportProps) {
     }
 
     ctx.restore();
+
+    // 19b. Subtle 1:1 native-pixel matte GMT cardstock linen weave (screen-space, zero upscaling)
+    drawScreenSpacePaperLinen(ctx, vp.width, vp.height);
 
     // 20. Subtle Editorial Paper-Atlas Edge Vignette (screen-space)
     const minDim = Math.min(vp.width, vp.height);
