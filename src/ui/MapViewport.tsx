@@ -32,20 +32,19 @@ import type { ReachableHexEntry } from '../engine/hexMath.ts';
 import { CommanderPortrait } from './CommanderPortrait.tsx';
 import { UnitInsignia } from './UnitInsignia.tsx';
 import {
-  buildAtlasVectorGeometry,
   buildCanonicalTransportPolylines,
-  chaikinSmooth,
-  chainEdgeSegments,
-  clipToAtlasLandmass,
   drawAlliedSeaSupplyLanes,
-  drawGmtVectorBasemap,
-  drawLiveCartographicOverlay,
-  drawScreenSpacePaperLinen,
-  drawSecondaryHistoricalTowns,
-  drawUrbanCityFootprint,
   getAtlasSectorCaption,
 } from './mapAtlasBasemap.ts';
-import type { AtlasVectorGeometry, Segment2D } from './mapAtlasBasemap.ts';
+import {
+  GisTilePyramidCache,
+  collectDirectionalFrontEdges,
+  drawAdaptiveHexGrid,
+  drawBoldOperationalNetwork,
+  drawGisSettlementOverlay,
+  drawPaintedFrontlineRibbon,
+  drawWestwallAndFortifications,
+} from './gisTileBasemap.ts';
 import {
   HEX_SIZE,
   MAX_ZOOM,
@@ -188,7 +187,6 @@ interface StaticMapGeometry {
   readonly railLinks: readonly StaticRailLink[];
   readonly roadPolylines: readonly (readonly Point2D[])[];
   readonly railPolylines: readonly (readonly Point2D[])[];
-  readonly atlasGeo: AtlasVectorGeometry;
 }
 
 function buildStaticMapGeometry(hexes: readonly HexTile[]): StaticMapGeometry {
@@ -231,9 +229,8 @@ function buildStaticMapGeometry(hexes: readonly HexTile[]): StaticMapGeometry {
     }
   }
 
-  const atlasGeo = buildAtlasVectorGeometry(HEX_SIZE);
   const { roadPolylines, railPolylines } = buildCanonicalTransportPolylines(hexes, HEX_SIZE);
-  return { centers, polygons, railLinks, roadPolylines, railPolylines, atlasGeo };
+  return { centers, polygons, railLinks, roadPolylines, railPolylines };
 }
 
 function formatShortDivisionLabel(div: Division): string {
@@ -308,25 +305,6 @@ function drawPolygonPath(ctx: CanvasRenderingContext2D, pts: readonly Point2D[])
     if (pt !== undefined) {
       ctx.lineTo(pt.x, pt.y);
     }
-  }
-  ctx.closePath();
-}
-
-function drawStar(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  outerR: number,
-  innerR: number,
-): void {
-  ctx.beginPath();
-  for (let i = 0; i < 10; i += 1) {
-    const angle = (Math.PI / 5) * i - Math.PI / 2;
-    const r = i % 2 === 0 ? outerR : innerR;
-    const x = cx + Math.cos(angle) * r;
-    const y = cy + Math.sin(angle) * r;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
   }
   ctx.closePath();
 }
@@ -498,7 +476,12 @@ export function MapViewport(props: MapViewportProps) {
   const drawRafRef = useRef<number | null>(null);
   const wheelSettleTimerRef = useRef<number | null>(null);
 
-  // Build static map geometry once (30x38 hex centers, polygons, rail links, pure-vector GMT boardgame atlas)
+  const tileCacheRef = useRef<GisTilePyramidCache | null>(null);
+  if (tileCacheRef.current === null) {
+    tileCacheRef.current = new GisTilePyramidCache();
+  }
+
+  // Build static map geometry once (30x38 hex centers, polygons, rail links, canonical transport polylines)
   const staticGeoRef = useRef<StaticMapGeometry | null>(null);
   const staticGeo = useMemo(() => {
     if (staticGeoRef.current === null && publicView.hexes.length > 0) {
@@ -681,9 +664,9 @@ export function MapViewport(props: MapViewportProps) {
     const cam = cameraRef.current;
     const liveShowDivs = shouldShowDivisions(cam.zoom, lens, selCorps?.id ?? null);
 
-    // 1. Pure-vector Classic GMT Boardgame Print basemap + live Retina cartographic ink (zero raster blur)
+    // 1. Real-GIS Unity of Command II 3-level offline WebP tile pyramid + live Retina tactical overlays
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#A4C8DE';
+    ctx.fillStyle = '#3F6F92';
     ctx.fillRect(0, 0, vp.width, vp.height);
 
     ctx.save();
@@ -693,104 +676,72 @@ export function MapViewport(props: MapViewportProps) {
     const vis = getVisibleWorldRect(cam, vp.width, vp.height, HEX_SIZE * 2.5);
     const hexes = view.hexes;
 
-    drawGmtVectorBasemap(ctx, hexes, geo.centers, geo.atlasGeo, vis, cam.zoom);
+    tileCacheRef.current?.drawBasemap(ctx, vis, cam.zoom, dpr);
 
     if (hexes.length > 0) {
-      drawLiveCartographicOverlay(
-        ctx,
-        hexes,
-        geo.centers,
-        geo.polygons,
-        geo.atlasGeo,
-        geo.roadPolylines,
-        geo.railPolylines,
-        vis,
-        cam.zoom,
-      );
+      // Adaptive zoom hex grid (borderless HOI4 theater view -> whisper-thin operational hexes)
+      drawAdaptiveHexGrid(ctx, hexes, geo.centers, geo.polygons, vis, cam.zoom);
+      // Bold always-prominent operational roads & cross-tied railways
+      drawBoldOperationalNetwork(ctx, geo.roadPolylines, geo.railPolylines, cam.zoom);
+      // Siegfried Line / Westwall concrete dragon's-teeth belt & Atlantic Wall coastal markers
+      drawWestwallAndFortifications(ctx, hexes, geo.centers, vis, cam.zoom);
     }
 
-    // 2. Dynamic land-clipped overlays (Allied territory wash, Supply heatmap, Air/Recon, Rail status, Smoothed Frontline)
-    ctx.save();
-    clipToAtlasLandmass(ctx, geo.atlasGeo);
+    // 2. Dynamic tactical layer overlays (Supply heatmap, Air/Recon, Live Rail status)
+    if (layer === 'supply' || layer === 'air_recon') {
+      for (let i = 0; i < hexes.length; i += 1) {
+        const tile = hexes[i];
+        const center = geo.centers[i];
+        const poly = geo.polygons[i];
+        if (tile === undefined || center === undefined || poly === undefined) continue;
+        if (
+          center.x < vis.minX ||
+          center.x > vis.maxX ||
+          center.y < vis.minY ||
+          center.y > vis.maxY
+        ) {
+          continue;
+        }
 
-    const frontlineSegments: Segment2D[] = [];
-    for (let i = 0; i < hexes.length; i += 1) {
-      const tile = hexes[i];
-      const center = geo.centers[i];
-      const poly = geo.polygons[i];
-      if (tile === undefined || center === undefined || poly === undefined) continue;
-
-      // Collect live Allies vs Axis shared land edges for continuous smoothed frontline
-      if (tile.owner === 'allies' && isPassableTerrain(tile.terrain)) {
-        for (const { coord: nCoord } of getNeighbors(tile)) {
-          const neighbor = getHex(hexes, nCoord.col, nCoord.row);
-          if (
-            neighbor !== undefined &&
-            neighbor.owner === 'axis' &&
-            isPassableTerrain(neighbor.terrain)
-          ) {
-            const edge = getSharedHexEdge(tile, nCoord, HEX_SIZE);
-            if (edge !== null) {
-              frontlineSegments.push({ p1: edge[0], p2: edge[1] });
+        // Layer mode: SUPPLY overlay
+        if (layer === 'supply' && isPassableTerrain(tile.terrain)) {
+          const key = hexKey(tile.col, tile.row);
+          if (tile.owner === 'allies' || supDist.has(key)) {
+            const dist = supDist.get(key);
+            if (tile.portCapacity > 0 && tile.portActive) {
+              ctx.fillStyle = 'rgba(46, 107, 62, 0.36)';
+              drawPolygonPath(ctx, poly);
+              ctx.fill();
+              ctx.strokeStyle = '#2E6B3E';
+              ctx.lineWidth = 2.0;
+              ctx.stroke();
+            } else if (dist !== undefined && dist <= supRange) {
+              ctx.fillStyle = 'rgba(46, 107, 62, 0.22)';
+              drawPolygonPath(ctx, poly);
+              ctx.fill();
+            } else if (dist !== undefined && dist <= supRange * 1.5) {
+              ctx.fillStyle = 'rgba(196, 127, 23, 0.30)';
+              drawPolygonPath(ctx, poly);
+              ctx.fill();
+            } else {
+              ctx.fillStyle = 'rgba(178, 34, 34, 0.26)';
+              drawPolygonPath(ctx, poly);
+              ctx.fill();
             }
           }
         }
-      }
 
-      if (
-        center.x < vis.minX ||
-        center.x > vis.maxX ||
-        center.y < vis.minY ||
-        center.y > vis.maxY
-      ) {
-        continue;
-      }
-
-      // Subtle Allied territorial wash on playable land
-      if (isPassableTerrain(tile.terrain) && tile.owner === 'allies') {
-        drawPolygonPath(ctx, poly);
-        ctx.fillStyle = 'rgba(28, 53, 94, 0.085)';
-        ctx.fill();
-      }
-
-      // Layer mode: SUPPLY overlay
-      if (layer === 'supply' && isPassableTerrain(tile.terrain)) {
-        const key = hexKey(tile.col, tile.row);
-        if (tile.owner === 'allies' || supDist.has(key)) {
-          const dist = supDist.get(key);
-          if (tile.portCapacity > 0 && tile.portActive) {
-            ctx.fillStyle = 'rgba(46, 107, 62, 0.34)';
+        // Layer mode: AIR & RECON interdicted / carpet-bombed tiles
+        if (layer === 'air_recon') {
+          if (tile.carpetBombedTurn === view.turn) {
+            ctx.fillStyle = 'rgba(158, 42, 43, 0.28)';
             drawPolygonPath(ctx, poly);
             ctx.fill();
-            ctx.strokeStyle = '#2E6B3E';
-            ctx.lineWidth = 2.0;
-            ctx.stroke();
-          } else if (dist !== undefined && dist <= supRange) {
-            ctx.fillStyle = 'rgba(46, 107, 62, 0.2)';
-            drawPolygonPath(ctx, poly);
-            ctx.fill();
-          } else if (dist !== undefined && dist <= supRange * 1.5) {
-            ctx.fillStyle = 'rgba(196, 127, 23, 0.28)';
-            drawPolygonPath(ctx, poly);
-            ctx.fill();
-          } else {
-            ctx.fillStyle = 'rgba(178, 34, 34, 0.24)';
+          } else if (tile.interdictedTurns > 0) {
+            ctx.fillStyle = 'rgba(196, 127, 23, 0.26)';
             drawPolygonPath(ctx, poly);
             ctx.fill();
           }
-        }
-      }
-
-      // Layer mode: AIR & RECON interdicted / carpet-bombed tiles
-      if (layer === 'air_recon') {
-        if (tile.carpetBombedTurn === view.turn) {
-          ctx.fillStyle = 'rgba(158, 42, 43, 0.26)';
-          drawPolygonPath(ctx, poly);
-          ctx.fill();
-        } else if (tile.interdictedTurns > 0) {
-          ctx.fillStyle = 'rgba(196, 127, 23, 0.24)';
-          drawPolygonPath(ctx, poly);
-          ctx.fill();
         }
       }
     }
@@ -811,9 +762,9 @@ export function MapViewport(props: MapViewportProps) {
       const tileB = getHex(hexes, link.b.col, link.b.row);
       const damaged = Boolean(tileA?.railDamaged || tileB?.railDamaged);
       if (layer === 'supply' || damaged) {
-        ctx.strokeStyle = damaged ? '#9E2A2B' : '#2E6B3E';
-        ctx.lineWidth = layer === 'supply' ? 2.1 : 1.75;
-        ctx.setLineDash(damaged ? [3.5, 3] : []);
+        ctx.strokeStyle = damaged ? '#DC2626' : '#22C55E';
+        ctx.lineWidth = layer === 'supply' ? 2.4 : 2.0;
+        ctx.setLineDash(damaged ? [4, 3.5] : []);
         ctx.beginPath();
         ctx.moveTo(link.p1.x, link.p1.y);
         ctx.lineTo(link.p2.x, link.p2.y);
@@ -822,36 +773,9 @@ export function MapViewport(props: MapViewportProps) {
     }
     ctx.restore();
 
-    // 4. Smoothed Dual-Tone SHAEF Frontline Border Trace
-    if (frontlineSegments.length > 0) {
-      const chains = chainEdgeSegments(frontlineSegments);
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      for (const chain of chains) {
-        const pts = chaikinSmooth(chain.pts, 2, chain.closed);
-        const first = pts[0];
-        if (first === undefined) continue;
-        ctx.beginPath();
-        ctx.moveTo(first.x, first.y);
-        for (let k = 1; k < pts.length; k += 1) {
-          const pt = pts[k];
-          if (pt !== undefined) ctx.lineTo(pt.x, pt.y);
-        }
-        if (chain.closed) ctx.closePath();
-
-        ctx.strokeStyle = 'rgba(158, 42, 43, 0.22)';
-        ctx.lineWidth = 8.5;
-        ctx.stroke();
-
-        ctx.strokeStyle = '#9E2A2B';
-        ctx.lineWidth = 2.3;
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    ctx.restore(); // End landmass clip
+    // 4. Crisp Painted Frontline Ribbon + Soft Directional Allied/Axis Edge Glow (UoC2 / HOI4 style)
+    const directionalFrontEdges = collectDirectionalFrontEdges(hexes, geo.centers);
+    drawPaintedFrontlineRibbon(ctx, directionalFrontEdges);
 
     // 5. Dynamic Allied Channel / Mediterranean Supply Sea Lanes
     const marseilleTile = getHex(hexes, 19, 32);
@@ -866,9 +790,6 @@ export function MapViewport(props: MapViewportProps) {
       ctx.fillStyle = activeWeatherTint;
       ctx.fillRect(vis.minX, vis.minY, vis.maxX - vis.minX, vis.maxY - vis.minY);
     }
-
-    // 7. Zoom-gated Secondary Historical Towns (Carentan, Saint-Lo, Bayeux, Falaise, Remagen, etc.)
-    drawSecondaryHistoricalTowns(ctx, vis, cam.zoom, HEX_SIZE);
 
     // 7b. Rhine Bridges & Remagen Bridge Marker
     for (const bridge of view.rhineBridges) {
@@ -1116,122 +1037,8 @@ export function MapViewport(props: MapViewportProps) {
       drawPerimeterOutline(ctx, airborneDropKeys, hexes, '#2E6B3E', 2.2, true);
     }
 
-    // 14. 23 Anchored Cities, VP Stars & Ports
-    for (let i = 0; i < hexes.length; i += 1) {
-      const tile = hexes[i];
-      const center = geo.centers[i];
-      if (tile === undefined || center === undefined) continue;
-      if (tile.cityName === undefined && tile.portCapacity <= 0) continue;
-      if (
-        center.x < vis.minX - 60 ||
-        center.x > vis.maxX + 60 ||
-        center.y < vis.minY - 30 ||
-        center.y > vis.maxY + 30
-      ) {
-        continue;
-      }
+    // 14. (Settlements, VP Stars, Ports & Villages are rendered crisp at 1:1 Retina screen-space in step 19b)
 
-      const isVp = tile.vpValue > 0;
-      const isPort = tile.portCapacity > 0;
-      const showLabel = isVp || isPort || cam.zoom >= 0.95;
-
-      // Miniature geometric European street-block footprint beneath major cities
-      if ((isVp || tile.cityName !== undefined) && cam.zoom >= 1.05) {
-        drawUrbanCityFootprint(ctx, center.x, center.y, true);
-      }
-
-      // City or VP Star Emblem
-      if (isVp) {
-        ctx.save();
-        ctx.fillStyle = 'rgba(62, 58, 52, 0.16)';
-        ctx.beginPath();
-        ctx.arc(center.x, center.y, 10.5, 0, Math.PI * 2);
-        ctx.fill();
-        drawStar(ctx, center.x, center.y - 2, 7.2, 3.2);
-        ctx.fillStyle = tile.owner === 'allies' ? '#1C355E' : '#FAF7F0';
-        ctx.fill();
-        ctx.strokeStyle = tile.owner === 'allies' ? '#FAF7F0' : '#9E2A2B';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
-        // Compact VP value pill
-        ctx.font = '700 7.5px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = tile.owner === 'allies' ? '#1C355E' : '#9E2A2B';
-        ctx.strokeStyle = '#FAF7F0';
-        ctx.lineWidth = 2.4;
-        const vpText = `${String(tile.vpValue)}VP`;
-        ctx.strokeText(vpText, center.x + 15, center.y - 8);
-        ctx.fillText(vpText, center.x + 15, center.y - 8);
-        ctx.restore();
-      } else if (tile.cityName !== undefined) {
-        ctx.save();
-        ctx.fillStyle = '#FAF7F0';
-        ctx.strokeStyle = '#1F2326';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(center.x, center.y, 4.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#1F2326';
-        ctx.beginPath();
-        ctx.arc(center.x, center.y, 1.7, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // Port Anchor Glyph
-      if (isPort) {
-        const ax = center.x - 12;
-        const ay = center.y - 7;
-        const portColor = tile.portActive
-          ? '#2E6B3E'
-          : tile.owner === 'allies'
-            ? '#9E2A2B'
-            : '#545B61';
-        ctx.save();
-        ctx.strokeStyle = portColor;
-        ctx.fillStyle = '#FAF7F0';
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(ax, ay, 5.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        // Miniature anchor lines
-        ctx.beginPath();
-        ctx.moveTo(ax, ay - 2.6);
-        ctx.lineTo(ax, ay + 2.8);
-        ctx.moveTo(ax - 2.2, ay - 1.0);
-        ctx.lineTo(ax + 2.2, ay - 1.0);
-        ctx.arc(ax, ay + 0.5, 2.5, 0.25, Math.PI - 0.25);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // City Name Label (crisp condensed uppercase with parchment halo)
-      if (showLabel) {
-        const rawName = tile.cityName ?? 'MULBERRY';
-        const shortCity = rawName
-          .replace(/\s*\([^)]*\)/g, '')
-          .split(' / ')[0]
-          ?.toUpperCase() ?? rawName.toUpperCase();
-        ctx.save();
-        ctx.font = isVp
-          ? '700 10.5px Oswald, "Barlow Condensed", system-ui, sans-serif'
-          : '700 8.8px Oswald, "Barlow Condensed", system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(248, 242, 226, 0.96)';
-        ctx.lineWidth = 3.6;
-        ctx.fillStyle = isVp ? '#16120E' : '#24201B';
-        ctx.strokeText(shortCity, center.x, center.y + 10);
-        ctx.fillText(shortCity, center.x, center.y + 10);
-        ctx.restore();
-      }
-    }
 
     // 15. Dashed Command Tether Lines (Corps HQ <-> Attached Divisions)
     if (liveShowDivs) {
@@ -1367,10 +1174,35 @@ export function MapViewport(props: MapViewportProps) {
 
     ctx.restore();
 
-    // 19b. Subtle 1:1 native-pixel matte GMT cardstock linen weave (screen-space, zero upscaling)
-    drawScreenSpacePaperLinen(ctx, vp.width, vp.height);
+    // 19b. Crisp 1:1 Retina screen-space 4-tier settlements (HOI4/UoC2 dark translucent city pills + 479 towns & villages)
+    const occupiedHexKeys = new Set<string>();
+    for (const corps of view.corps) {
+      let hasActiveDiv = false;
+      for (const div of corps.divisions) {
+        if (!isActiveDivision(div)) continue;
+        hasActiveDiv = true;
+        if (liveShowDivs) {
+          occupiedHexKeys.add(hexKey(div.col, div.row));
+        }
+      }
+      if (hasActiveDiv) {
+        occupiedHexKeys.add(hexKey(corps.col, corps.row));
+      }
+    }
+    for (const agHq of activeAgHqs) {
+      occupiedHexKeys.add(hexKey(agHq.col, agHq.row));
+    }
+    drawGisSettlementOverlay(
+      ctx,
+      hexes,
+      geo.centers,
+      occupiedHexKeys,
+      cam,
+      vp.width,
+      vp.height,
+    );
 
-    // 20. Subtle Editorial Paper-Atlas Edge Vignette (screen-space)
+    // 20. Subtle Atmospheric Edge Vignette (screen-space)
     const minDim = Math.min(vp.width, vp.height);
     const maxDim = Math.max(vp.width, vp.height);
     if (minDim > 0 && maxDim > 0) {
@@ -1383,7 +1215,7 @@ export function MapViewport(props: MapViewportProps) {
         maxDim * 0.78,
       );
       vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      vig.addColorStop(1, 'rgba(31, 35, 38, 0.08)');
+      vig.addColorStop(1, 'rgba(14, 22, 32, 0.12)');
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, vp.width, vp.height);
     }
@@ -1397,6 +1229,16 @@ export function MapViewport(props: MapViewportProps) {
       syncOverlayTransform(cameraRef.current);
     });
   }, [drawCanvasNow, syncOverlayTransform]);
+
+  // Trigger crisp canvas redraw automatically as progressive WebP pyramid tiles finish decoding
+  useEffect(() => {
+    const cache = tileCacheRef.current;
+    if (cache === null) return;
+    cache.setOnTileLoaded(scheduleDraw);
+    return () => {
+      cache.setOnTileLoaded(null);
+    };
+  }, [scheduleDraw]);
 
   const commitCamera = useCallback(
     (nextCam: CameraState) => {
