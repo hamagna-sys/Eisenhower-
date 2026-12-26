@@ -15,6 +15,7 @@ import {
   TERRAIN_SUPPLY_COST,
 } from './types.ts';
 import type {
+  ArmyGroupHq,
   AxialCoord,
   CampaignState,
   Corps,
@@ -808,6 +809,61 @@ export function getReachableHQHexes(
     'inf',
     maxMp,
     (coord) => canStackCorpsHQAt(state, coord, corps),
+  );
+}
+
+export function canPlaceArmyGroupHQAt(
+  state: Pick<CampaignState, 'hexes' | 'corps' | 'armyGroupHqs'>,
+  coord: HexCoord,
+  movingHq?: ArmyGroupHq,
+): boolean {
+  if (!isInBounds(coord.col, coord.row)) return false;
+  const tile = getHex(state.hexes, coord.col, coord.row);
+  if (tile === undefined || !isPassableTerrain(tile.terrain)) return false;
+  if (tile.owner !== 'allies') return false;
+
+  // Cannot share a hex with enemy units or enemy HQs
+  for (const c of state.corps) {
+    if (c.side !== 'axis') continue;
+    if (c.col === coord.col && c.row === coord.row) return false;
+    for (const d of c.divisions) {
+      if (isActiveDivision(d) && d.col === coord.col && d.row === coord.row) {
+        return false;
+      }
+    }
+  }
+
+  // Cannot stack two active Army Group HQs on the same hex
+  for (const other of state.armyGroupHqs ?? []) {
+    if (!other.active) continue;
+    if (movingHq !== undefined && other.id === movingHq.id) continue;
+    if (other.col === coord.col && other.row === coord.row) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function getReachableArmyGroupHQHexes(
+  state: CampaignState,
+  agHq: ArmyGroupHq,
+  remainingMpOverride?: number,
+): Map<string, ReachableHexEntry> {
+  if (!agHq.active) {
+    return new Map<string, ReachableHexEntry>();
+  }
+  const maxMp =
+    remainingMpOverride !== undefined
+      ? remainingMpOverride
+      : Math.max(0, HQ_MOVE_BASE - agHq.mpSpent);
+  return runMovementDijkstra(
+    state,
+    { col: agHq.col, row: agHq.row },
+    'allies',
+    'inf',
+    maxMp,
+    (coord) => canPlaceArmyGroupHQAt(state, coord, agHq),
   );
 }
 

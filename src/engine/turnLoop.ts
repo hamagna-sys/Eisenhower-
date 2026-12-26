@@ -16,6 +16,7 @@ import {
 } from './types.ts';
 import type {
   ApplyOrderResult,
+  ArmyGroupHq,
   AxisAiRunner,
   AxisDoctrine,
   CampaignDataPack,
@@ -51,6 +52,7 @@ import { SeededRNG, canonicalStringify, computeStateHash } from './rng.ts';
 import {
   applyPocketAttrition,
   canAddDivisionToCorps,
+  canPlaceArmyGroupHQAt,
   canStackCorpsHQAt,
   canStackDivisionAt,
   crossesRhine,
@@ -60,6 +62,7 @@ import {
   getEffectiveCorpsHQMP,
   getEffectiveDivisionMP,
   getHex,
+  getReachableArmyGroupHQHexes,
   getReachableHQHexes,
   getReachableHexes,
   hexDistance,
@@ -247,12 +250,14 @@ const COMMAND_LOGISTICS_ORDER_TYPES: ReadonlySet<OrderPacket['type']> = new Set(
   'REPLACE_STAFF',
   'SET_POSTURE',
   'SET_FUEL_PRIORITY',
+  'MOVE_ARMY_GROUP_HQ',
   'ADVANCE_PHASE',
 ]);
 
 const OPERATIONAL_ORDER_TYPES: ReadonlySet<OrderPacket['type']> = new Set([
   'MOVE_DIVISION',
   'MOVE_CORPS_HQ',
+  'MOVE_ARMY_GROUP_HQ',
   'SET_CORPS_STANDING_ORDER',
   'SET_POSTURE',
   'SET_FUEL_PRIORITY',
@@ -404,6 +409,9 @@ export function cloneCampaignState(state: CampaignState): CampaignState {
     axisInternal: { ...state.axisInternal },
     hexes: state.hexes.map(cloneHexTile),
     corps: state.corps.map(cloneCorps),
+    ...(state.armyGroupHqs !== undefined
+      ? { armyGroupHqs: state.armyGroupHqs.map((hq) => ({ ...hq })) }
+      : {}),
     destroyedDivisions: state.destroyedDivisions.map(cloneDivision),
     pendingAttacks: state.pendingAttacks.map((pa) => ({
       attackerDivisionIds: [...pa.attackerDivisionIds],
@@ -918,6 +926,16 @@ function applyReinforcementWave(
     }
 
     spawnedCorpsIds.push(incoming.id);
+
+    if (incoming.side === 'allies' && incoming.armyGroup === 'ag_6us' && state.armyGroupHqs !== undefined) {
+      const ag6 = state.armyGroupHqs.find((hq) => hq.id === 'ag_6us');
+      if (ag6 !== undefined && !ag6.active) {
+        ag6.active = true;
+        ag6.col = incoming.col;
+        ag6.row = incoming.row;
+        ag6.mpSpent = 0;
+      }
+    }
   }
 
   // 5. Attach new divisions to existing Corps (e.g., Turn 24 2nd SS Panzer -> II SS Panzer)
@@ -1045,6 +1063,114 @@ function spawnScheduledWavesForSide(
 
   for (const wave of waves) {
     applyReinforcementWave(state, wave, events);
+  }
+}
+
+function buildInitialArmyGroupHqs(
+  alliedTurn1: readonly Corps[],
+  hexes: readonly HexTile[],
+): ArmyGroupHq[] {
+  const ag21Corps = alliedTurn1
+    .filter((c) => c.side === 'allies' && c.armyGroup === 'ag_21uk')
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const ag12Corps = alliedTurn1
+    .filter((c) => c.side === 'allies' && c.armyGroup === 'ag_12us')
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  const fallbackAlliedTile =
+    hexes.find((h) => h.owner === 'allies' && isPassableTerrain(h.terrain)) ?? { col: 8, row: 12 };
+
+  const ag21Coord: HexCoord =
+    ag21Corps[0] !== undefined
+      ? { col: ag21Corps[0].col, row: ag21Corps[0].row }
+      : { col: fallbackAlliedTile.col, row: fallbackAlliedTile.row };
+
+  const ag12Distinct = ag12Corps.find(
+    (c) => c.col !== ag21Coord.col || c.row !== ag21Coord.row,
+  );
+  const ag12Coord: HexCoord =
+    ag12Distinct !== undefined
+      ? { col: ag12Distinct.col, row: ag12Distinct.row }
+      : ag12Corps[0] !== undefined
+        ? { col: ag12Corps[0].col, row: ag12Corps[0].row }
+        : { col: fallbackAlliedTile.col, row: fallbackAlliedTile.row };
+
+  return [
+    {
+      id: 'ag_21uk',
+      name: '21st Army Group',
+      shortLabel: '21st AG',
+      commander: 'montgomery',
+      commanderName: 'FM Bernard Montgomery',
+      portraitId: 'montgomery',
+      insigniaId: 'ag_21uk',
+      col: ag21Coord.col,
+      row: ag21Coord.row,
+      active: true,
+      mpSpent: 0,
+    },
+    {
+      id: 'ag_12us',
+      name: '12th US Army Group',
+      shortLabel: '12th AG',
+      commander: 'bradley',
+      commanderName: 'Gen. Omar Bradley',
+      portraitId: 'bradley',
+      insigniaId: 'ag_12us',
+      col: ag12Coord.col,
+      row: ag12Coord.row,
+      active: true,
+      mpSpent: 0,
+    },
+    {
+      id: 'ag_6us',
+      name: '6th US Army Group',
+      shortLabel: '6th AG',
+      commander: 'devers',
+      commanderName: 'Gen. Jacob Devers',
+      portraitId: 'devers',
+      insigniaId: 'ag_6us',
+      col: 20,
+      row: 34,
+      active: false,
+      mpSpent: 0,
+    },
+  ];
+}
+
+function ensureSafeArmyGroupHqs(state: CampaignState): void {
+  if (state.armyGroupHqs === undefined) return;
+  for (const hq of state.armyGroupHqs) {
+    if (!hq.active) continue;
+    if (canPlaceArmyGroupHQAt(state, { col: hq.col, row: hq.row }, hq)) {
+      continue;
+    }
+    // Displace safely to nearest subordinate Corps HQ or active Allied port
+    const candidates: HexCoord[] = [];
+    for (const c of state.corps) {
+      if (c.side === 'allies' && c.armyGroup === hq.id) {
+        candidates.push({ col: c.col, row: c.row });
+      }
+    }
+    for (const tile of state.hexes) {
+      if (tile.owner === 'allies' && tile.portCapacity > 0 && tile.portActive && isPassableTerrain(tile.terrain)) {
+        candidates.push({ col: tile.col, row: tile.row });
+      }
+    }
+    for (const tile of state.hexes) {
+      if (tile.owner === 'allies' && isPassableTerrain(tile.terrain)) {
+        candidates.push({ col: tile.col, row: tile.row });
+      }
+    }
+    candidates.sort(
+      (a, b) =>
+        hexDistance(hq, a) - hexDistance(hq, b) || a.row - b.row || a.col - b.col,
+    );
+    const safe = candidates.find((coord) => canPlaceArmyGroupHQAt(state, coord, hq));
+    if (safe !== undefined) {
+      hq.col = safe.col;
+      hq.row = safe.row;
+    }
   }
 }
 
@@ -1256,6 +1382,7 @@ export function createCampaignState(
     },
     hexes,
     corps: [...alliedTurn1, ...axisTurn1],
+    armyGroupHqs: buildInitialArmyGroupHqs(alliedTurn1, hexes),
     destroyedDivisions: [],
     pendingAttacks: [],
     dispatches: [],
@@ -2260,6 +2387,59 @@ export function applyOrder(
         type: 'CORPS_HQ_MOVED',
         payload: {
           corpsId: corps.id,
+          from: origin,
+          to: targetCoord,
+          cost: entry.cost,
+        },
+      });
+      break;
+    }
+
+    case 'MOVE_ARMY_GROUP_HQ': {
+      const agHq = next.armyGroupHqs?.find((hq) => hq.id === order.armyGroupId);
+      if (agHq === undefined || !agHq.active) {
+        return {
+          ok: false,
+          state,
+          events: [],
+          error: `Active Army Group HQ '${order.armyGroupId}' not found`,
+        };
+      }
+      if (!isInBounds(order.targetCol, order.targetRow)) {
+        return { ok: false, state, events: [], error: 'Target hex is out of bounds' };
+      }
+      const targetCoord: HexCoord = { col: order.targetCol, row: order.targetRow };
+      if (!canPlaceArmyGroupHQAt(next, targetCoord, agHq)) {
+        return {
+          ok: false,
+          state,
+          events: [],
+          error: `Cannot relocate ${agHq.name} HQ to (${String(order.targetCol)},${String(order.targetRow)})`,
+        };
+      }
+
+      const reachable = getReachableArmyGroupHQHexes(next, agHq);
+      const entry = reachable.get(hexKey(order.targetCol, order.targetRow));
+      if (entry === undefined) {
+        return {
+          ok: false,
+          state,
+          events: [],
+          error: `Target hex (${String(order.targetCol)},${String(order.targetRow)}) is not reachable by ${agHq.name} HQ`,
+        };
+      }
+
+      const origin: HexCoord = { col: agHq.col, row: agHq.row };
+      agHq.col = order.targetCol;
+      agHq.row = order.targetRow;
+      agHq.mpSpent += entry.cost;
+
+      events.push({
+        turn: next.turn,
+        phase: next.phase,
+        type: 'ARMY_GROUP_HQ_MOVED',
+        payload: {
+          armyGroupId: agHq.id,
           from: origin,
           to: targetCoord,
           cost: entry.cost,
@@ -3494,6 +3674,12 @@ function advanceCalendarAndWeatherStep(
   }
 
   // 8. Reset per-turn HQ flags & expired strategic air missions (maintain 3-bucket invariant on VE Day too)
+  if (state.armyGroupHqs !== undefined) {
+    for (const agHq of state.armyGroupHqs) {
+      agHq.mpSpent = 0;
+    }
+    ensureSafeArmyGroupHqs(state);
+  }
   state.commanderVisitUsedThisTurn = false;
   state.armyGroupVisitBonus = null;
   state.hqPolicies.pressPostureChangedThisTurn = false;
@@ -4046,6 +4232,29 @@ function validateDeserializedState(candidate: unknown, expectedRngState: number)
         throw new Error(
           `Malformed Division entry at corps[${String(i)}].divisions[${String(j)}] in saved CampaignState`,
         );
+      }
+    }
+  }
+
+  if (candidate.armyGroupHqs !== undefined) {
+    if (!Array.isArray(candidate.armyGroupHqs)) {
+      throw new Error('Malformed armyGroupHqs array in saved CampaignState');
+    }
+    for (let i = 0; i < candidate.armyGroupHqs.length; i += 1) {
+      const hq = candidate.armyGroupHqs[i];
+      if (
+        !isPlainObject(hq) ||
+        (hq.id !== 'ag_21uk' && hq.id !== 'ag_12us' && hq.id !== 'ag_6us') ||
+        typeof hq.col !== 'number' ||
+        typeof hq.row !== 'number' ||
+        !Number.isInteger(hq.col) ||
+        !Number.isInteger(hq.row) ||
+        !isInBounds(hq.col, hq.row) ||
+        typeof hq.active !== 'boolean' ||
+        typeof hq.mpSpent !== 'number' ||
+        !Number.isFinite(hq.mpSpent)
+      ) {
+        throw new Error(`Malformed ArmyGroupHq entry at armyGroupHqs[${String(i)}] in saved CampaignState`);
       }
     }
   }

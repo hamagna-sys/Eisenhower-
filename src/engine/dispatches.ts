@@ -261,7 +261,7 @@ function findDivisionAndCorps(
 }
 
 function isRoadLinkedWithinHops(
-  state: CampaignState,
+  state: Pick<CampaignState, 'hexes' | 'corps'>,
   targetCoord: HexCoord,
   maxHops: number,
 ): boolean {
@@ -302,8 +302,8 @@ function isRoadLinkedWithinHops(
       if (tile === undefined || !isPassableTerrain(tile.terrain)) continue;
       if (tile.owner !== 'allies') continue;
       if (
-        getActiveDivisionsAt(state, nextCoord, 'axis').length > 0 ||
-        getCorpsHQsAt(state, nextCoord, 'axis').length > 0
+        getActiveDivisionsAt(state as CampaignState, nextCoord, 'axis').length > 0 ||
+        getCorpsHQsAt(state as CampaignState, nextCoord, 'axis').length > 0
       ) {
         continue;
       }
@@ -322,9 +322,19 @@ function isRoadLinkedWithinHops(
 }
 
 function findArmyGroupVisitCoord(
-  state: CampaignState,
+  state: Pick<CampaignState, 'corps' | 'armyGroupHqs'>,
   commander: 'montgomery' | 'bradley' | 'patton' | 'devers',
 ): HexCoord | null {
+  // Prefer physical Army Group HQ location on the map when present and active
+  if (commander !== 'patton' && state.armyGroupHqs !== undefined) {
+    const physicalHq = state.armyGroupHqs.find(
+      (hq) => hq.commander === commander && hq.active,
+    );
+    if (physicalHq !== undefined) {
+      return { col: physicalHq.col, row: physicalHq.row };
+    }
+  }
+
   const matchingCorps = state.corps
     .filter((c) => {
       if (c.side !== 'allies') return false;
@@ -353,6 +363,91 @@ function findArmyGroupVisitCoord(
   }
 
   return null;
+}
+
+export interface CommanderVisitCostInfo {
+  readonly fuelCost: number;
+  readonly distanceHexes: number;
+  readonly coord: HexCoord | null;
+  readonly weatherDelayed: boolean;
+}
+
+export function getDistanceToNearestActiveAlliedPort(
+  state: Pick<CampaignState, 'hexes'>,
+  coord: HexCoord,
+): number {
+  let minDist = Infinity;
+  for (const tile of state.hexes) {
+    if (
+      tile.owner === 'allies' &&
+      tile.portCapacity > 0 &&
+      tile.portActive &&
+      isPassableTerrain(tile.terrain)
+    ) {
+      const dist = hexDistance(coord, tile);
+      if (dist < minDist) {
+        minDist = dist;
+      }
+    }
+  }
+  return Number.isFinite(minDist) ? minDist : 0;
+}
+
+export function computeVisitFuelCostFromDistance(distanceHexes: number): number {
+  if (distanceHexes <= 3) return 2;
+  if (distanceHexes <= 7) return 4;
+  if (distanceHexes <= 12) return 6;
+  return 8;
+}
+
+/**
+ * Computes physical map coordinates, distance from nearest active Allied port,
+ * fuel cost, and bad-weather delay status for a Commander's Flight destination.
+ */
+export function getCommanderVisitCost(
+  state: Pick<CampaignState, 'hexes' | 'corps' | 'armyGroupHqs' | 'weather'>,
+  target: CommanderVisitTarget,
+): CommanderVisitCostInfo {
+  if (target.kind === 'rear_hq') {
+    return {
+      fuelCost: 1,
+      distanceHexes: 0,
+      coord: null,
+      weatherDelayed: false,
+    };
+  }
+
+  let coord: HexCoord | null = null;
+  if (target.kind === 'frontline_corps') {
+    const corps = state.corps.find((c) => c.id === target.corpsId && c.side === 'allies');
+    if (corps !== undefined) {
+      coord = { col: corps.col, row: corps.row };
+    }
+  } else {
+    coord = findArmyGroupVisitCoord(state, target.commander);
+  }
+
+  if (coord === null) {
+    return {
+      fuelCost: 2,
+      distanceHexes: 0,
+      coord: null,
+      weatherDelayed: false,
+    };
+  }
+
+  const distanceHexes = getDistanceToNearestActiveAlliedPort(state, coord);
+  const fuelCost = computeVisitFuelCostFromDistance(distanceHexes);
+  const weatherDelayed =
+    (state.weather === 'overcast' || state.weather === 'snow_freeze') &&
+    !isRoadLinkedWithinHops(state, coord, 6);
+
+  return {
+    fuelCost,
+    distanceHexes,
+    coord,
+    weatherDelayed,
+  };
 }
 
 function senderNameForArmyGroupCommander(
@@ -1443,6 +1538,18 @@ export function executeCommanderVisit(
     targetCoord = findArmyGroupVisitCoord(state, target.commander);
   }
 
+  const costInfo = getCommanderVisitCost(state, target);
+  if (!bypassDelay) {
+    if (state.fuelPool < costInfo.fuelCost) {
+      return {
+        ok: false,
+        events: [],
+        error: `Insufficient fuel for Commander's Flight (requires ${String(costInfo.fuelCost)} Fuel, available ${String(state.fuelPool)})`,
+      };
+    }
+    state.fuelPool = clampInt(state.fuelPool - costInfo.fuelCost, 0, 100);
+  }
+
   // Weather delay check for overcast / snow_freeze
   if (
     !bypassDelay &&
@@ -1453,7 +1560,7 @@ export function executeCommanderVisit(
     state.commanderVisitUsedThisTurn = true;
     state.pendingCommanderVisit = target;
     state.battleLog.push(
-      "Poor flying weather delayed Commander's Flight; staff itinerary rescheduled for next turn.",
+      `Poor flying weather delayed Commander's Flight (-${String(costInfo.fuelCost)} Fuel); staff itinerary rescheduled for next turn.`,
     );
     return {
       ok: true,
@@ -1465,6 +1572,8 @@ export function executeCommanderVisit(
           payload: {
             target,
             weather: state.weather,
+            fuelCost: costInfo.fuelCost,
+            distanceHexes: costInfo.distanceHexes,
           },
         },
       ],
@@ -1557,6 +1666,8 @@ export function executeCommanderVisit(
     payload: {
       target,
       delayedResolution: bypassDelay,
+      fuelCost: bypassDelay ? 0 : costInfo.fuelCost,
+      distanceHexes: costInfo.distanceHexes,
     },
   });
 

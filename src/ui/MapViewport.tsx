@@ -5,6 +5,8 @@ import {
   SCHELDT_ESTUARY_HEXES,
 } from '../engine/types.ts';
 import type {
+  AlliedArmyGroupId,
+  ArmyGroupHq,
   CombatOddsPreview,
   CombatOutcomeBand,
   Corps,
@@ -29,6 +31,7 @@ import {
   isPassableTerrain,
 } from '../engine/hexMath.ts';
 import type { ReachableHexEntry } from '../engine/hexMath.ts';
+import { CommanderPortrait } from './CommanderPortrait.tsx';
 import { UnitInsignia } from './UnitInsignia.tsx';
 import {
   HEX_SIZE,
@@ -100,6 +103,7 @@ export interface MapViewportProps {
   readonly publicView: PublicCampaignView;
   readonly selectedDivisionId: string | null;
   readonly selectedCorpsId: string | null;
+  readonly selectedArmyGroupId?: AlliedArmyGroupId | null;
   readonly pickingStandingOrderCorpsId: string | null;
   readonly pickingAirborneDrop?: PickingAirborneDropState | null;
   readonly pickingStrategicAir?: PickingStrategicAirState | null;
@@ -114,6 +118,7 @@ export interface MapViewportProps {
   readonly focusTarget?: MapFocusTarget | null;
   readonly onSelectDivision: (divisionId: string) => void;
   readonly onSelectCorps: (corpsId: string) => void;
+  readonly onSelectArmyGroupHq?: (armyGroupId: AlliedArmyGroupId) => void;
   readonly onClearSelection: () => void;
   readonly onHexTap: (coord: HexCoord) => void;
   readonly onTogglePreviewAttacker: (divisionId: string) => void;
@@ -570,6 +575,7 @@ export function MapViewport(props: MapViewportProps) {
     publicView,
     selectedDivisionId,
     selectedCorpsId,
+    selectedArmyGroupId = null,
     pickingStandingOrderCorpsId,
     pickingAirborneDrop = null,
     pickingStrategicAir = null,
@@ -584,6 +590,7 @@ export function MapViewport(props: MapViewportProps) {
     focusTarget = null,
     onSelectDivision,
     onSelectCorps,
+    onSelectArmyGroupHq,
     onClearSelection,
     onHexTap,
     onTogglePreviewAttacker,
@@ -620,7 +627,7 @@ export function MapViewport(props: MapViewportProps) {
   const suppressClickRef = useRef<boolean>(false);
   const lastTouchTapAtRef = useRef<number>(0);
   const downCounterRef = useRef<
-    { readonly kind: 'corps' | 'division'; readonly id: string } | null
+    { readonly kind: 'corps' | 'division' | 'army_group'; readonly id: string } | null
   >(null);
   const velocityRef = useRef<{ vx: number; vy: number; lastTime: number }>({
     vx: 0,
@@ -728,6 +735,7 @@ export function MapViewport(props: MapViewportProps) {
     lensMode,
     selectedDivisionId,
     selectedCorpsId,
+    selectedArmyGroupId,
     activeSelectedCorps,
     pickingStandingOrderCorpsId,
     validAirborneDropHexKeys,
@@ -748,6 +756,7 @@ export function MapViewport(props: MapViewportProps) {
     lensMode,
     selectedDivisionId,
     selectedCorpsId,
+    selectedArmyGroupId,
     activeSelectedCorps,
     pickingStandingOrderCorpsId,
     validAirborneDropHexKeys,
@@ -1532,6 +1541,30 @@ export function MapViewport(props: MapViewportProps) {
       }
     }
 
+    // 15b. Brass Command Lines (Physical Army Group HQ <-> Subordinate Corps HQs)
+    const activeAgHqs = (view.armyGroupHqs ?? []).filter((hq) => hq.active);
+    const selAgId = renderInputsRef.current.selectedArmyGroupId;
+    for (const agHq of activeAgHqs) {
+      const isSelectedAg = selAgId === agHq.id;
+      if (!isSelectedAg && cam.zoom > 1.25) continue;
+      const agPt = hexToWorld(agHq, HEX_SIZE);
+      for (const corps of view.corps) {
+        if (corps.side !== 'allies' || corps.armyGroup !== agHq.id) continue;
+        if (corps.col === agHq.col && corps.row === agHq.row) continue;
+        const cPt = hexToWorld(corps, HEX_SIZE);
+        ctx.save();
+        ctx.strokeStyle = isSelectedAg ? '#B48A3E' : '#8C6226';
+        ctx.globalAlpha = isSelectedAg ? 0.85 : 0.3;
+        ctx.lineWidth = isSelectedAg ? 2.1 : 1.15;
+        ctx.setLineDash([7, 4]);
+        ctx.beginPath();
+        ctx.moveTo(agPt.x, agPt.y);
+        ctx.lineTo(cPt.x, cPt.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // 16. Standing Corps Order Advance Arrows
     for (const corps of view.corps) {
       if (
@@ -1725,6 +1758,7 @@ export function MapViewport(props: MapViewportProps) {
     lensMode,
     selectedDivisionId,
     selectedCorpsId,
+    selectedArmyGroupId,
     pickingStandingOrderCorpsId,
     validAirborneDropHexKeys,
     reachableHexes,
@@ -1894,10 +1928,14 @@ export function MapViewport(props: MapViewportProps) {
 
   const extractCounterHit = (
     target: EventTarget | null,
-  ): { readonly kind: 'corps' | 'division'; readonly id: string } | null => {
+  ): { readonly kind: 'corps' | 'division' | 'army_group'; readonly id: string } | null => {
     const el = target instanceof Element ? target : null;
     const hit = el?.closest('[data-counter-hit="true"]');
     if (hit === null || hit === undefined) return null;
+    const agId = hit.getAttribute('data-army-group-id');
+    if (agId !== null && agId.length > 0) {
+      return { kind: 'army_group', id: agId };
+    }
     const divId = hit.getAttribute('data-division-id');
     if (divId !== null && divId.length > 0) {
       return { kind: 'division', id: divId };
@@ -2264,7 +2302,9 @@ export function MapViewport(props: MapViewportProps) {
           // Resolve touch/pen taps immediately on pointerup (eliminates dropped iOS/Android clicks & 300ms delay)
           lastTouchTapAtRef.current = performance.now();
           if (resolvedCounterHit !== null) {
-            if (resolvedCounterHit.kind === 'division') {
+            if (resolvedCounterHit.kind === 'army_group') {
+              onSelectArmyGroupHq?.(resolvedCounterHit.id as AlliedArmyGroupId);
+            } else if (resolvedCounterHit.kind === 'division') {
               const found = divisionLookup.get(resolvedCounterHit.id);
               if (found !== undefined) {
                 activateDivisionCounter(found.division);
@@ -2517,12 +2557,39 @@ export function MapViewport(props: MapViewportProps) {
       }
     }
 
-    return { corpsCounters, divisionCounters };
+    const armyGroupCounters: Array<{
+      readonly hq: ArmyGroupHq;
+      readonly screenX: number;
+      readonly screenY: number;
+      readonly isSelected: boolean;
+    }> = [];
+
+    for (const hq of publicView.armyGroupHqs ?? []) {
+      if (!hq.active) continue;
+      const world = hexToWorld(hq, HEX_SIZE);
+      if (world.x < vis.minX || world.x > vis.maxX || world.y < vis.minY || world.y > vis.maxY) {
+        continue;
+      }
+      const k = hexKey(hq.col, hq.row);
+      const sharesHex = hexHqMap.has(k) || (hexDivsMap.get(k)?.length ?? 0) > 0;
+      const offsetX = sharesHex ? 18 * zoomScale : 0;
+      const offsetY = sharesHex ? -20 * zoomScale : 0;
+      armyGroupCounters.push({
+        hq,
+        screenX: world.x * settledCamera.zoom + settledCamera.x + offsetX,
+        screenY: world.y * settledCamera.zoom + settledCamera.y + offsetY,
+        isSelected: selectedArmyGroupId === hq.id,
+      });
+    }
+
+    return { corpsCounters, divisionCounters, armyGroupCounters };
   }, [
     effectiveSelectedCorpsId,
     lensMode,
+    publicView.armyGroupHqs,
     publicView.corps,
     queuedAttackerIds,
+    selectedArmyGroupId,
     selectedCorpsId,
     selectedDivisionId,
     settledCamera,
@@ -2530,6 +2597,13 @@ export function MapViewport(props: MapViewportProps) {
     viewportSize.height,
     viewportSize.width,
   ]);
+
+  const handleCounterArmyGroupClick = (e: React.MouseEvent, hq: ArmyGroupHq) => {
+    e.stopPropagation();
+    if (suppressClickRef.current) return;
+    if (performance.now() - lastTouchTapAtRef.current < TOUCH_CLICK_DEDUPE_MS) return;
+    onSelectArmyGroupHq?.(hq.id);
+  };
 
   const handleCounterCorpsClick = (e: React.MouseEvent, corps: Corps) => {
     e.stopPropagation();
@@ -2589,6 +2663,63 @@ export function MapViewport(props: MapViewportProps) {
         className="absolute inset-0 pointer-events-none overflow-hidden"
         style={{ transformOrigin: '0 0', willChange: 'transform' }}
       >
+        {/* Physical Army Group HQ Commander Medallions */}
+        {(renderedCounters.armyGroupCounters ?? []).map(({ hq, screenX, screenY, isSelected }) => {
+          const isVisited = publicView.armyGroupVisitBonus === hq.commander;
+          return (
+            <div
+              key={`ag-hq-${hq.id}`}
+              role="button"
+              tabIndex={0}
+              aria-label={`${hq.name} HQ — ${hq.commanderName}`}
+              data-counter-hit="true"
+              data-army-group-id={hq.id}
+              draggable={false}
+              onClick={(e) => handleCounterArmyGroupClick(e, hq)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectArmyGroupHq?.(hq.id);
+                }
+              }}
+              title={`${hq.name} HQ — ${hq.commanderName} (${String(hq.col)},${String(hq.row)})`}
+              className={`absolute pointer-events-auto cursor-pointer touch-none select-none flex items-center gap-1 px-1 py-0.5 rounded-[3px] border-[2px] bg-[#FAF7F0] active:brightness-95 ${
+                isSelected
+                  ? 'border-[var(--accent-crimson)] ring-2 ring-[var(--accent-crimson)]/50 z-40'
+                  : 'border-[#B48A3E] z-30'
+              }`}
+              style={{
+                left: `${screenX.toFixed(1)}px`,
+                top: `${screenY.toFixed(1)}px`,
+                transform: 'translate(-50%, -50%)',
+                boxShadow: '1.5px 1.5px 0 rgba(31,35,38,0.75)',
+                WebkitTouchCallout: 'none',
+              }}
+            >
+              <CommanderPortrait
+                portraitId={hq.portraitId}
+                alt={hq.commanderName}
+                size={settledCamera.zoom >= 1.1 ? 22 : 18}
+                className="shrink-0"
+              />
+              <div className="flex flex-col leading-none pr-0.5">
+                <span
+                  className="text-[7.5px] font-bold uppercase tracking-tight text-[var(--ink-primary)] whitespace-nowrap"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                >
+                  {hq.shortLabel}
+                </span>
+                <span
+                  className="text-[6.5px] font-semibold uppercase tracking-tight text-[#7A5920] whitespace-nowrap"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                >
+                  {isVisited ? '★ COORD' : 'AG HQ'}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+
         {/* Corps HQ Counters */}
         {renderedCounters.corpsCounters.map(
           ({ corps, screenX, screenY, compactCorner, isExpanded, activeDivs, isSelected }) => {

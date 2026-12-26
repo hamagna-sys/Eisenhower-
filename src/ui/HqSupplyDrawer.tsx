@@ -24,7 +24,7 @@ import type {
   WeatherType,
 } from '../engine/types.ts';
 import { getHex, hexKey, isActiveDivision, isScheldtCleared } from '../engine/hexMath.ts';
-import { REQUISITION_CATALOG } from '../engine/dispatches.ts';
+import { REQUISITION_CATALOG, getCommanderVisitCost } from '../engine/dispatches.ts';
 import {
   STAFF_SLOTS,
   getStaffOfficer,
@@ -1648,11 +1648,16 @@ export function HqSupplyDrawer({
                 <div className="flex flex-col gap-1.5">
                   {COMMANDER_VISIT_TARGETS.map((card) => {
                     const dragoonLocked = card.requiresDragoon === true && !dragoonActive;
+                    const costInfo = getCommanderVisitCost(view, card.target);
+                    const insufficientFuel = view.fuelPool < costInfo.fuelCost;
                     const hasBonus =
                       card.armyGroupKey !== undefined &&
                       view.armyGroupVisitBonus === card.armyGroupKey;
                     const disabled =
-                      campaignEnded || view.commanderVisitUsedThisTurn || dragoonLocked;
+                      campaignEnded ||
+                      view.commanderVisitUsedThisTurn ||
+                      dragoonLocked ||
+                      insufficientFuel;
 
                     return (
                       <div
@@ -1674,6 +1679,15 @@ export function HqSupplyDrawer({
                               >
                                 {card.title}
                               </span>
+                              {!dragoonLocked && costInfo.coord !== null && (
+                                <span
+                                  className="px-1 py-0.5 bg-[#FAF7F0] border border-[#B48A3E] text-[#7A5920] text-[8px] font-bold uppercase rounded-[2px]"
+                                  style={{ fontFamily: 'var(--font-mono)' }}
+                                >
+                                  ({String(costInfo.coord.col)},{String(costInfo.coord.row)}) •{' '}
+                                  {String(costInfo.distanceHexes)}H
+                                </span>
+                              )}
                               {hasBonus && (
                                 <span
                                   className="px-1 py-0.5 bg-[var(--status-good)] text-[#FAF7F0] text-[8px] font-bold uppercase rounded-[2px]"
@@ -1688,6 +1702,7 @@ export function HqSupplyDrawer({
                               style={{ fontFamily: 'var(--font-mono)' }}
                             >
                               {card.subtitle}
+                              {!dragoonLocked && costInfo.weatherDelayed ? ' • 1T WEATHER DELAY' : ''}
                             </div>
                             <p className="mt-0.5 text-[10px] leading-snug text-[var(--ink-secondary)]">
                               {dragoonLocked
@@ -1708,13 +1723,18 @@ export function HqSupplyDrawer({
                                 side: 'allies',
                                 target: card.target,
                               },
-                              `Commander's Flight dispatched to ${card.title}.`,
+                              `Commander's Flight dispatched to ${card.title} (-${String(costInfo.fuelCost)} Fuel).`,
                             )
                           }
-                          className="min-h-[44px] min-w-[58px] px-2 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                          className="min-h-[44px] min-w-[66px] px-2 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed shrink-0 flex flex-col items-center justify-center leading-tight"
                           style={{ fontFamily: 'var(--font-mono)' }}
                         >
-                          {dragoonLocked ? 'LOCKED' : 'VISIT'}
+                          <span>{dragoonLocked ? 'LOCKED' : 'VISIT'}</span>
+                          {!dragoonLocked && (
+                            <span className="text-[8px] opacity-90">
+                              -{String(costInfo.fuelCost)} FUEL
+                            </span>
+                          )}
                         </button>
                       </div>
                     );

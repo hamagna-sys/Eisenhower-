@@ -1,9 +1,11 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  HQ_MOVE_BASE,
   TERRAIN_DEFENSE_MOD,
   toPublicCampaignView,
 } from './engine/types.ts';
 import type {
+  AlliedArmyGroupId,
   CampaignState,
   Corps,
   Division,
@@ -24,6 +26,7 @@ import {
   getEffectiveDivisionMP,
   getHex,
   getNeighbors,
+  getReachableArmyGroupHQHexes,
   getReachableHQHexes,
   getReachableHexes,
   getSupplyTraceRange,
@@ -36,6 +39,7 @@ import {
 } from './engine/hexMath.ts';
 import type { ReachableHexEntry } from './engine/hexMath.ts';
 import { isIntactRhineBridgeEdge, validateAttackOrder } from './engine/combat.ts';
+import { getCommanderVisitCost } from './engine/dispatches.ts';
 import {
   applyOrder,
   computeAlliedVictoryPoints,
@@ -122,6 +126,7 @@ const LANDING_SITE_LABELS: Readonly<Record<LandingSite, string>> = {
 const OPERATIONAL_ONLY_ORDER_TYPES: ReadonlySet<OrderPacket['type']> = new Set([
   'MOVE_DIVISION',
   'MOVE_CORPS_HQ',
+  'MOVE_ARMY_GROUP_HQ',
   'SET_CORPS_STANDING_ORDER',
   'ATTACK_HEX',
   'AIRBORNE_DROP',
@@ -387,6 +392,8 @@ export function App() {
     useState<PickingAirborneDropState | null>(null);
   const [pickingStrategicAir, setPickingStrategicAir] =
     useState<PickingStrategicAirState | null>(null);
+  const [selectedArmyGroupId, setSelectedArmyGroupId] =
+    useState<AlliedArmyGroupId | null>(null);
   const [previewDraft, setPreviewDraft] = useState<{
     readonly targetCoord: HexCoord;
     readonly attackerIds: readonly string[];
@@ -604,10 +611,21 @@ export function App() {
     publicView.outcome.status === 'in_progress' &&
     (publicView.phase === 'COMMAND_LOGISTICS' || publicView.phase === 'OPERATIONAL');
 
-  // Live Reachable Movement Hexes (Allied Division OR Allied Corps HQ)
+  const selectedArmyGroupHq = useMemo(() => {
+    if (campaignState === null || selectedArmyGroupId === null) return null;
+    const found = campaignState.armyGroupHqs?.find(
+      (hq) => hq.id === selectedArmyGroupId && hq.active,
+    );
+    return found ?? null;
+  }, [campaignState, selectedArmyGroupId]);
+
+  // Live Reachable Movement Hexes (Allied Division, Allied Corps HQ, OR Allied Army Group HQ)
   const reachableHexes = useMemo<ReadonlyMap<string, ReachableHexEntry>>(() => {
     if (campaignState === null || isAnyHexPickActive || !isInteractivePlayPhase) {
       return new Map<string, ReachableHexEntry>();
+    }
+    if (selectedArmyGroupHq !== null) {
+      return getReachableArmyGroupHQHexes(campaignState, selectedArmyGroupHq);
     }
     if (selectedDivisionEntry !== null && selectedDivisionEntry.division.side === 'allies') {
       const { division, corps } = selectedDivisionEntry;
@@ -629,6 +647,7 @@ export function App() {
     isAnyHexPickActive,
     isInteractivePlayPhase,
     pendingAttackerIds,
+    selectedArmyGroupHq,
     selectedCorps,
     selectedDivisionEntry,
   ]);
@@ -854,6 +873,7 @@ export function App() {
       if (publicView === null) return;
       clearInteractiveModes();
       setStatusNotice(null);
+      setSelectedArmyGroupId(null);
       const parent = publicView.corps.find((c) => c.divisions.some((d) => d.id === divisionId));
       setSelection({ divisionId, corpsId: parent?.id ?? null });
       if (inspectedCorpsId !== null && parent !== undefined && parent.id !== inspectedCorpsId) {
@@ -867,6 +887,7 @@ export function App() {
     (corpsId: string) => {
       clearInteractiveModes();
       setStatusNotice(null);
+      setSelectedArmyGroupId(null);
       setSelection({ divisionId: null, corpsId });
       if (inspectedCorpsId !== null && inspectedCorpsId !== corpsId) {
         setInspectedCorpsId(corpsId);
@@ -875,8 +896,20 @@ export function App() {
     [clearInteractiveModes, inspectedCorpsId],
   );
 
+  const handleSelectArmyGroupHq = useCallback(
+    (armyGroupId: AlliedArmyGroupId) => {
+      clearInteractiveModes();
+      setStatusNotice(null);
+      setInspectedCorpsId(null);
+      setSelection({ divisionId: null, corpsId: null });
+      setSelectedArmyGroupId(armyGroupId);
+    },
+    [clearInteractiveModes],
+  );
+
   const handleClearSelection = useCallback(() => {
     setSelection({ divisionId: null, corpsId: null });
+    setSelectedArmyGroupId(null);
     setInspectedCorpsId(null);
     clearInteractiveModes();
   }, [clearInteractiveModes]);
@@ -1048,8 +1081,21 @@ export function App() {
         return;
       }
 
-      // 5. Reachable movement hex -> execute MOVE_DIVISION or MOVE_CORPS_HQ
+      // 5. Reachable movement hex -> execute MOVE_ARMY_GROUP_HQ, MOVE_DIVISION, or MOVE_CORPS_HQ
       if (reachableHexes.has(key)) {
+        if (selectedArmyGroupHq !== null) {
+          dispatchOperationalOrder(
+            {
+              type: 'MOVE_ARMY_GROUP_HQ',
+              side: 'allies',
+              armyGroupId: selectedArmyGroupHq.id,
+              targetCol: coord.col,
+              targetRow: coord.row,
+            },
+            `${selectedArmyGroupHq.name} HQ relocated to (${String(coord.col)},${String(coord.row)}).`,
+          );
+          return;
+        }
         if (selectedDivisionEntry !== null && selectedDivisionEntry.division.side === 'allies') {
           setPreviewDraft(null);
           dispatchOperationalOrder(
@@ -1130,6 +1176,7 @@ export function App() {
       pickingStrategicAir,
       publicView,
       reachableHexes,
+      selectedArmyGroupHq,
       selectedCorps,
       selectedDivisionEntry,
       selection.divisionId,
@@ -1398,6 +1445,7 @@ export function App() {
             publicView={publicView}
             selectedDivisionId={selection.divisionId}
             selectedCorpsId={selection.corpsId}
+            selectedArmyGroupId={selectedArmyGroupId}
             pickingStandingOrderCorpsId={pickingStandingOrderCorpsId}
             pickingAirborneDrop={pickingAirborneDrop}
             pickingStrategicAir={pickingStrategicAir}
@@ -1411,6 +1459,7 @@ export function App() {
             focusTarget={focusTarget}
             onSelectDivision={handleSelectDivision}
             onSelectCorps={handleSelectCorps}
+            onSelectArmyGroupHq={handleSelectArmyGroupHq}
             onClearSelection={handleClearSelection}
             onHexTap={handleHexTap}
             onTogglePreviewAttacker={handleTogglePreviewAttacker}
@@ -1421,6 +1470,122 @@ export function App() {
             onCancelStrategicAirPick={() => setPickingStrategicAir(null)}
           />
         </main>
+
+        {/* 3.0 Compact Physical Army Group HQ Command Bar */}
+        {inspectedCorpsId === null && selectedArmyGroupHq !== null && (
+          <section
+            aria-label="Selected Army Group HQ command bar"
+            className="shrink-0 bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-2 flex flex-col gap-1.5"
+          >
+            {(() => {
+              const visitTarget = {
+                kind: 'army_group' as const,
+                commander: selectedArmyGroupHq.commander,
+              };
+              const costInfo = getCommanderVisitCost(publicView, visitTarget);
+              const mpRemaining = Math.max(0, HQ_MOVE_BASE - selectedArmyGroupHq.mpSpent);
+              const canVisit =
+                publicView.outcome.status === 'in_progress' &&
+                !publicView.commanderVisitUsedThisTurn &&
+                publicView.fuelPool >= costInfo.fuelCost;
+              const isVisited = publicView.armyGroupVisitBonus === selectedArmyGroupHq.commander;
+              const subordinateCount = publicView.corps.filter(
+                (c) => c.side === 'allies' && c.armyGroup === selectedArmyGroupHq.id,
+              ).length;
+
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CommanderPortrait
+                        portraitId={selectedArmyGroupHq.portraitId}
+                        alt={selectedArmyGroupHq.commanderName}
+                        size={36}
+                        className="shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className="text-[12px] font-bold uppercase tracking-wide text-[var(--ink-primary)] truncate"
+                            style={{ fontFamily: 'var(--font-display)' }}
+                          >
+                            {selectedArmyGroupHq.name} HQ
+                          </span>
+                          <span
+                            className="px-1 py-0.5 bg-[#FAF7F0] border border-[#B48A3E] text-[#7A5920] text-[8.5px] font-bold uppercase rounded-[2px]"
+                            style={{ fontFamily: 'var(--font-mono)' }}
+                          >
+                            ({String(selectedArmyGroupHq.col)},{String(selectedArmyGroupHq.row)})
+                          </span>
+                          {isVisited && (
+                            <span
+                              className="px-1 py-0.5 bg-[var(--status-good)] text-[#FAF7F0] text-[8px] font-bold uppercase rounded-[2px]"
+                              style={{ fontFamily: 'var(--font-mono)' }}
+                            >
+                              +5% COORD
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className="text-[9.5px] font-semibold uppercase text-[var(--ink-secondary)] truncate"
+                          style={{ fontFamily: 'var(--font-mono)' }}
+                        >
+                          {selectedArmyGroupHq.commanderName} • {String(subordinateCount)} CORPS •{' '}
+                          {String(costInfo.distanceHexes)} HEX FROM PORT • {String(mpRemaining)}/
+                          {String(HQ_MOVE_BASE)} MP
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleClearSelection}
+                      aria-label="Close Army Group HQ bar"
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center border border-[var(--ink-primary)] rounded-[2px] bg-[var(--bg-paper)] text-[var(--ink-primary)] font-bold text-sm cursor-pointer shrink-0"
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="text-[9.5px] text-[var(--ink-secondary)] leading-tight"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      {mpRemaining > 0
+                        ? 'Tap any highlighted Allied hex to relocate HQ.'
+                        : 'HQ movement exhausted this turn.'}
+                      {costInfo.weatherDelayed ? ' • Weather delays flight 1T.' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!canVisit}
+                      onClick={() => {
+                        const res = handleDrawerDispatchOrder({
+                          type: 'COMMANDER_VISIT',
+                          side: 'allies',
+                          target: visitTarget,
+                        });
+                        if (res.ok) {
+                          setStatusNotice(
+                            `Commander's Flight dispatched to ${selectedArmyGroupHq.commanderName} (-${String(costInfo.fuelCost)} Fuel).`,
+                          );
+                        } else if (res.error !== undefined) {
+                          setStatusNotice(res.error);
+                        }
+                      }}
+                      className="min-h-[44px] px-2.5 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed shrink-0 whitespace-nowrap"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      {publicView.commanderVisitUsedThisTurn
+                        ? 'FLIGHT USED'
+                        : `VISIT (-${String(costInfo.fuelCost)} FUEL)`}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </section>
+        )}
 
         {/* 3A. Full Tabbed Corps / Division Inspector Drawer (Option C UNITS / POSTURE / AIR) */}
         {inspectedCorpsId !== null && (

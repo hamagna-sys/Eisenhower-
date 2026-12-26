@@ -398,6 +398,20 @@ export interface Corps {
   commanderVisitedThisTurn: boolean;
 }
 
+export interface ArmyGroupHq {
+  id: AlliedArmyGroupId;
+  name: string;
+  shortLabel: string;
+  commander: 'montgomery' | 'bradley' | 'devers';
+  commanderName: string;
+  portraitId: CommanderPortraitId;
+  insigniaId: string;
+  col: number;
+  row: number;
+  active: boolean;
+  mpSpent: number;
+}
+
 export interface InsigniaSpec {
   readonly id: string;
   readonly echelon: InsigniaEchelon;
@@ -624,6 +638,7 @@ export interface CampaignState {
   axisInternal: AxisInternalState;
   hexes: HexTile[]; // Exactly 1,140 entries, row-major index = row * 30 + col
   corps: Corps[];
+  armyGroupHqs?: ArmyGroupHq[];
   destroyedDivisions: Division[];
   pendingAttacks: PendingAttackOrder[];
   dispatches: DispatchMessage[];
@@ -761,6 +776,13 @@ export type OrderPacket =
       readonly type: 'MOVE_CORPS_HQ';
       readonly side: Side;
       readonly corpsId: string;
+      readonly targetCol: number;
+      readonly targetRow: number;
+    }
+  | {
+      readonly type: 'MOVE_ARMY_GROUP_HQ';
+      readonly side: Side;
+      readonly armyGroupId: AlliedArmyGroupId;
       readonly targetCol: number;
       readonly targetRow: number;
     }
