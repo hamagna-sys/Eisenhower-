@@ -818,6 +818,19 @@ export function drawAlliedSeaSupplyLanes(
   }
 }
 
+export const SHAEF_BASEMAP_ASSET_PATH = 'maps/western_front_shaef_1944.jpg';
+
+/**
+ * Resolves the bundled 100% offline 1944 SHAEF shaded-relief paper map URL relative to Vite's BASE_URL.
+ * Safe to call in Node 22 DOM-free test environments where import.meta.env may be undefined.
+ */
+export function getShaefBasemapUrl(): string {
+  const env = (import.meta as unknown as { readonly env?: { readonly BASE_URL?: string } }).env;
+  const rawBase = env?.BASE_URL ?? '/';
+  const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  return `${normalizedBase}${SHAEF_BASEMAP_ASSET_PATH}`;
+}
+
 /**
  * Draws zoom-gated secondary historical towns (Carentan, Saint-Lo, Bayeux, Falaise, Remagen, etc.)
  * directly in world space when zoomed in enough for tactical clarity.
@@ -828,8 +841,8 @@ export function drawSecondaryHistoricalTowns(
   zoom: number,
   hexSize: number = HEX_SIZE,
 ): void {
-  if (zoom < 1.05) return;
-  const alpha = Math.min(1, (zoom - 1.05) / 0.25);
+  if (zoom < 1.15) return;
+  const alpha = Math.min(1, (zoom - 1.15) / 0.25);
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.textAlign = 'center';
@@ -840,18 +853,18 @@ export function drawSecondaryHistoricalTowns(
     if (pt.x < vis.minX - 50 || pt.x > vis.maxX + 50 || pt.y < vis.minY - 25 || pt.y > vis.maxY + 25) {
       continue;
     }
-    ctx.fillStyle = town.neutral ? '#E5E0D4' : '#FAF7F0';
-    ctx.strokeStyle = town.neutral ? 'rgba(84, 91, 97, 0.55)' : '#444A50';
-    ctx.lineWidth = 1.05;
+    ctx.fillStyle = town.neutral ? '#EBE4D2' : '#FAF6EA';
+    ctx.strokeStyle = town.neutral ? 'rgba(58, 52, 44, 0.72)' : '#231F1B';
+    ctx.lineWidth = 1.15;
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 2.3, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, 2.35, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    ctx.font = '600 7.4px Oswald, "Barlow Condensed", system-ui, sans-serif';
-    ctx.strokeStyle = 'rgba(244, 240, 228, 0.92)';
-    ctx.lineWidth = 2.4;
-    ctx.fillStyle = town.neutral ? 'rgba(72, 78, 84, 0.68)' : '#434A50';
+    ctx.font = '700 7.4px Oswald, "Barlow Condensed", system-ui, sans-serif';
+    ctx.strokeStyle = 'rgba(248, 242, 226, 0.94)';
+    ctx.lineWidth = 2.8;
+    ctx.fillStyle = town.neutral ? 'rgba(54, 48, 40, 0.8)' : '#24201B';
     const label = town.name.toUpperCase();
     ctx.strokeText(label, pt.x, pt.y + 4);
     ctx.fillText(label, pt.x, pt.y + 4);
@@ -860,8 +873,10 @@ export function drawSecondaryHistoricalTowns(
 }
 
 /**
- * Bakes the static Option 2 Western Europe editorial vector basemap into a single HiDPI offscreen
- * canvas for locked 60fps mobile pan/zoom across all 1,140 hexes.
+ * Bakes the static 1944 SHAEF war-room topographic paper map (composited from the high-res
+ * shaded-relief raster when loaded, with vector fallback during initial decode) plus crisp
+ * cartographic hex grid, borders, ordered railways/roads, Westwall, and vintage typography
+ * into a single HiDPI offscreen canvas for locked 60fps mobile pan/zoom.
  */
 export function bakeOption2AtlasBasemap(
   hexes: readonly HexTile[],
@@ -869,6 +884,7 @@ export function bakeOption2AtlasBasemap(
   polygons: readonly (readonly Point2D[])[],
   atlasGeo: AtlasVectorGeometry,
   bakeScale: number = 1.75,
+  rasterImg: HTMLImageElement | null = null,
 ): HTMLCanvasElement | null {
   if (typeof document === 'undefined' || hexes.length === 0) return null;
 
@@ -882,328 +898,153 @@ export function bakeOption2AtlasBasemap(
 
   ctx.scale(bakeScale, bakeScale);
 
-  // 1. Crisp Swiss cartographic sea gradient
-  const seaGrad = ctx.createLinearGradient(0, 0, bounds.width, bounds.height);
-  seaGrad.addColorStop(0, '#DCE5EB');
-  seaGrad.addColorStop(0.45, '#E3EAEF');
-  seaGrad.addColorStop(1, '#D6E1E8');
-  ctx.fillStyle = seaGrad;
-  ctx.fillRect(0, 0, bounds.width, bounds.height);
+  const hasRaster = rasterImg !== null && rasterImg.naturalWidth > 0 && rasterImg.naturalHeight > 0;
 
-  // 2. Subtle maritime graticule
-  ctx.strokeStyle = 'rgba(104, 128, 144, 0.16)';
-  ctx.lineWidth = 0.65;
-  ctx.beginPath();
-  for (let gx = 0; gx <= bounds.width; gx += HEX_SIZE * 5) {
-    ctx.moveTo(gx, 0);
-    ctx.lineTo(gx, bounds.height);
-  }
-  for (let gy = 0; gy <= bounds.height; gy += HEX_SIZE * SQRT3 * 3.5) {
-    ctx.moveTo(0, gy);
-    ctx.lineTo(bounds.width, gy);
-  }
-  ctx.stroke();
+  if (hasRaster) {
+    // 1. High-resolution Authentic 1944 SHAEF War-Room Topographic Relief Paper Map
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(rasterImg, 0, 0, bounds.width, bounds.height);
 
-  // 3. Soft coastal bathymetry halo + 3 crisp concentric copperplate water-lining hairlines
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  const waterHalos: readonly { readonly w: number; readonly color: string }[] = [
-    { w: 22, color: 'rgba(130, 158, 176, 0.12)' },
-    { w: 14, color: 'rgba(108, 138, 158, 0.16)' },
-    { w: 8.5, color: 'rgba(84, 114, 134, 0.22)' },
-    { w: 4.0, color: 'rgba(54, 78, 94, 0.32)' },
-  ];
-  for (const halo of waterHalos) {
-    ctx.strokeStyle = halo.color;
-    ctx.lineWidth = halo.w;
+    // 2. Subtle vintage military graticule
+    ctx.strokeStyle = 'rgba(28, 44, 56, 0.14)';
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    for (let gx = 0; gx <= bounds.width; gx += HEX_SIZE * 5) {
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, bounds.height);
+    }
+    for (let gy = 0; gy <= bounds.height; gy += HEX_SIZE * SQRT3 * 3.5) {
+      ctx.moveTo(0, gy);
+      ctx.lineTo(bounds.width, gy);
+    }
+    ctx.stroke();
+
+    // 3. Faint translucent tactical hex grid on playable/land hexes only (lets relief topography shine!)
+    ctx.strokeStyle = 'rgba(34, 26, 16, 0.17)';
+    ctx.lineWidth = 0.62;
+    for (let i = 0; i < hexes.length; i += 1) {
+      const tile = hexes[i];
+      const poly = polygons[i];
+      if (tile === undefined || poly === undefined || tile.terrain === 'sea') continue;
+      if (!isPassableTerrain(tile.terrain)) continue;
+      tracePolyPath(ctx, poly, true);
+      ctx.stroke();
+    }
+
+    // 4. Siegfried Line / Westwall fortified belt drafting symbols on westwall hexes
+    for (let i = 0; i < hexes.length; i += 1) {
+      const tile = hexes[i];
+      const center = centers[i];
+      if (tile === undefined || center === undefined || tile.terrain !== 'westwall') continue;
+      const { x, y } = center;
+      ctx.strokeStyle = 'rgba(148, 32, 34, 0.28)';
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 18);
+      ctx.lineTo(x, y + 18);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#2B2520';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(x - 9, y + 4);
+      ctx.lineTo(x - 5, y - 4);
+      ctx.lineTo(x - 1, y + 4);
+      ctx.lineTo(x + 3, y - 4);
+      ctx.lineTo(x + 7, y + 4);
+      ctx.lineTo(x + 11, y - 4);
+      ctx.stroke();
+
+      ctx.fillStyle = '#9E2A2B';
+      ctx.fillRect(x - 2.5, y - 9.5, 5, 3.2);
+    }
+
+    // 5. International dash-dot borders
+    ctx.save();
+    ctx.strokeStyle = 'rgba(118, 34, 34, 0.56)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([7, 3, 1.5, 3]);
+    for (const border of atlasGeo.intlBorders) {
+      tracePolyPath(ctx, border, false);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 6. Ordered cased supply highways & cross-tied military railways
+    const roadPolylines = buildOrderedCorridorPolylines(hexes, ROAD_ONLY_CORRIDORS, HEX_SIZE);
+    const railPolylines = buildOrderedCorridorPolylines(hexes, RAIL_CORRIDORS, HEX_SIZE);
+    for (const road of roadPolylines) {
+      drawCasedRoadSpline(ctx, road);
+    }
+    for (const rail of railPolylines) {
+      drawCrossTiedRailSpline(ctx, rail);
+    }
+  } else {
+    // Immediate vector fallback while bundled local JPEG decodes
+    const seaGrad = ctx.createLinearGradient(0, 0, bounds.width, bounds.height);
+    seaGrad.addColorStop(0, '#7CA0B6');
+    seaGrad.addColorStop(0.5, '#89ACC0');
+    seaGrad.addColorStop(1, '#7297AE');
+    ctx.fillStyle = seaGrad;
+    ctx.fillRect(0, 0, bounds.width, bounds.height);
+
+    ctx.save();
+    ctx.fillStyle = '#D6CCA8';
+    for (const poly of atlasGeo.allLandPolys) {
+      tracePolyPath(ctx, poly, true);
+      ctx.fill();
+    }
+    clipToAtlasLandmass(ctx, atlasGeo);
+
+    ctx.fillStyle = 'rgba(146, 174, 118, 0.42)';
+    for (const p of atlasGeo.biomes.bocage) {
+      tracePolyPath(ctx, p, true);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(104, 138, 86, 0.48)';
+    for (const p of atlasGeo.biomes.forest) {
+      tracePolyPath(ctx, p, true);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(166, 134, 92, 0.45)';
+    for (const p of atlasGeo.biomes.rough) {
+      tracePolyPath(ctx, p, true);
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = 'rgba(34, 26, 16, 0.17)';
+    ctx.lineWidth = 0.62;
+    for (let i = 0; i < hexes.length; i += 1) {
+      const tile = hexes[i];
+      const poly = polygons[i];
+      if (tile === undefined || poly === undefined || !isPassableTerrain(tile.terrain)) continue;
+      tracePolyPath(ctx, poly, true);
+      ctx.stroke();
+    }
+
+    for (const [name, pts] of Object.entries(atlasGeo.rivers)) {
+      if (MINOR_TRIBUTARIES.has(name)) continue;
+      ctx.strokeStyle = '#3B6F92';
+      ctx.lineWidth = name === 'rhine' ? 3.8 : 2.0;
+      tracePolyPath(ctx, pts, false);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = '#2A3944';
+    ctx.lineWidth = 1.4;
     for (const poly of atlasGeo.allLandPolys) {
       tracePolyPath(ctx, poly, true);
       ctx.stroke();
     }
   }
 
-  const engravedRings: readonly { readonly w: number; readonly ink: string }[] = [
-    { w: 16.5, ink: 'rgba(66, 94, 112, 0.22)' },
-    { w: 10.5, ink: 'rgba(56, 82, 100, 0.34)' },
-    { w: 5.2, ink: 'rgba(46, 68, 84, 0.48)' },
-  ];
-  for (const ring of engravedRings) {
-    ctx.lineWidth = ring.w;
-    ctx.strokeStyle = ring.ink;
-    for (const poly of atlasGeo.allLandPolys) {
-      tracePolyPath(ctx, poly, true);
-      ctx.stroke();
-    }
-    ctx.lineWidth = Math.max(1, ring.w - 1.6);
-    ctx.strokeStyle = '#DCE5EB';
-    for (const poly of atlasGeo.allLandPolys) {
-      tracePolyPath(ctx, poly, true);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
-
-  // 4. Base parchment land fill + clipped interior cartography
+  // 7. Sea watermarks (crisp engraved italic slate-ink over vintage steel-blue sea)
   ctx.save();
-  ctx.fillStyle = '#F2ECE0';
-  for (const poly of atlasGeo.allLandPolys) {
-    tracePolyPath(ctx, poly, true);
-    ctx.fill();
-  }
-
-  clipToAtlasLandmass(ctx, atlasGeo);
-
-  // 4a. Recessed neutral territories (Britain, Denmark, Switzerland, Spain, Italy)
-  ctx.fillStyle = '#E5E0D3';
-  for (const np of atlasGeo.neutralPolys) {
-    tracePolyPath(ctx, np, true);
-    ctx.fill();
-  }
-
-  // 4b. Continuous soft regional biome washes
-  ctx.fillStyle = 'rgba(182, 198, 158, 0.34)';
-  for (const p of atlasGeo.biomes.bocage) {
-    tracePolyPath(ctx, p, true);
-    ctx.fill();
-  }
-  ctx.fillStyle = 'rgba(148, 178, 134, 0.42)';
-  for (const p of atlasGeo.biomes.forest) {
-    tracePolyPath(ctx, p, true);
-    ctx.fill();
-  }
-  ctx.fillStyle = 'rgba(198, 178, 144, 0.36)';
-  for (const p of atlasGeo.biomes.rough) {
-    tracePolyPath(ctx, p, true);
-    ctx.fill();
-  }
-  ctx.fillStyle = 'rgba(154, 194, 184, 0.34)';
-  for (const p of atlasGeo.biomes.polder) {
-    tracePolyPath(ctx, p, true);
-    ctx.fill();
-  }
-
-  // 4c. Deterministic per-hex cartographic micro-illustrations
-  for (let i = 0; i < hexes.length; i += 1) {
-    const tile = hexes[i];
-    const center = centers[i];
-    if (tile === undefined || center === undefined) continue;
-    const { x, y } = center;
-    const h1 = deterministicHash2D(tile.col, tile.row, 11);
-    const h2 = deterministicHash2D(tile.col, tile.row, 22);
-    const h3 = deterministicHash2D(tile.col, tile.row, 33);
-
-    switch (tile.terrain) {
-      case 'clear': {
-        if (h1 > 0.44) {
-          ctx.strokeStyle = 'rgba(154, 142, 116, 0.24)';
-          ctx.lineWidth = 0.65;
-          ctx.beginPath();
-          ctx.ellipse(
-            x + (h2 - 0.5) * 14,
-            y + (h3 - 0.5) * 14,
-            12 + h1 * 10,
-            6 + h2 * 6,
-            (h3 - 0.5) * 1.5,
-            0,
-            Math.PI * 1.4,
-          );
-          ctx.stroke();
-        }
-        break;
-      }
-      case 'forest': {
-        const count = 5 + Math.floor(h1 * 4);
-        ctx.strokeStyle = 'rgba(66, 98, 60, 0.48)';
-        ctx.lineWidth = 0.85;
-        for (let k = 0; k < count; k += 1) {
-          const ox = (deterministicHash2D(tile.col, tile.row, 40 + k) - 0.5) * 34;
-          const oy = (deterministicHash2D(tile.col, tile.row, 60 + k) - 0.5) * 28;
-          const r = 2.8 + deterministicHash2D(tile.col, tile.row, 80 + k) * 2.5;
-          ctx.beginPath();
-          ctx.arc(x + ox, y + oy, r, Math.PI * 0.9, Math.PI * 2.1);
-          ctx.stroke();
-        }
-        break;
-      }
-      case 'bocage': {
-        ctx.strokeStyle = 'rgba(84, 108, 68, 0.36)';
-        ctx.lineWidth = 0.9;
-        const ox = (h1 - 0.5) * 8;
-        const oy = (h2 - 0.5) * 8;
-        ctx.beginPath();
-        ctx.moveTo(x - 11 + ox, y - 3 + oy);
-        ctx.lineTo(x + 9 + ox, y - 4 + oy);
-        ctx.moveTo(x - 3 + ox, y - 10 + oy);
-        ctx.lineTo(x - 2 + ox, y + 9 + oy);
-        ctx.moveTo(x + 4 + ox, y + 2 + oy);
-        ctx.lineTo(x + 12 + ox, y + 2 + oy);
-        ctx.stroke();
-        break;
-      }
-      case 'rough': {
-        ctx.strokeStyle = 'rgba(132, 102, 66, 0.42)';
-        ctx.lineWidth = 0.8;
-        const ox = (h1 - 0.5) * 9;
-        const oy = (h2 - 0.5) * 7;
-        const rot = (h3 - 0.5) * 1.2;
-        const rings: readonly (readonly [number, number])[] = [
-          [16, 9],
-          [10.5, 5.8],
-          [5.2, 3.0],
-        ];
-        for (const [rx, ry] of rings) {
-          ctx.beginPath();
-          ctx.ellipse(x + ox, y + oy, rx, ry, rot, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        break;
-      }
-      case 'polder': {
-        ctx.strokeStyle = 'rgba(62, 114, 122, 0.36)';
-        ctx.lineWidth = 0.75;
-        ctx.beginPath();
-        ctx.moveTo(x - 12, y - 4);
-        ctx.lineTo(x + 11, y - 4);
-        ctx.moveTo(x - 10, y + 3);
-        ctx.lineTo(x + 12, y + 3);
-        ctx.moveTo(x - 2, y - 10);
-        ctx.lineTo(x - 2, y + 9);
-        ctx.stroke();
-        break;
-      }
-      case 'westwall': {
-        ctx.strokeStyle = 'rgba(158, 42, 43, 0.18)';
-        ctx.lineWidth = 6.5;
-        ctx.beginPath();
-        ctx.moveTo(x, y - 18);
-        ctx.lineTo(x, y + 18);
-        ctx.stroke();
-        ctx.strokeStyle = '#3A3E42';
-        ctx.lineWidth = 1.15;
-        ctx.beginPath();
-        ctx.moveTo(x - 9, y + 4);
-        ctx.lineTo(x - 5, y - 4);
-        ctx.lineTo(x - 1, y + 4);
-        ctx.lineTo(x + 3, y - 4);
-        ctx.lineTo(x + 7, y + 4);
-        ctx.lineTo(x + 11, y - 4);
-        ctx.stroke();
-        ctx.fillStyle = '#9E2A2B';
-        ctx.fillRect(x - 2.5, y - 9.5, 5, 3);
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  // 4d. Translucent tactical hex grid on land only
-  ctx.strokeStyle = 'rgba(84, 91, 97, 0.2)';
-  ctx.lineWidth = 0.6;
-  for (let i = 0; i < hexes.length; i += 1) {
-    const tile = hexes[i];
-    const poly = polygons[i];
-    if (tile === undefined || poly === undefined || tile.terrain === 'sea') continue;
-    tracePolyPath(ctx, poly, true);
-    ctx.stroke();
-  }
-
-  // 4e. Subtle topographic spot-elevation numbers
-  ctx.save();
-  ctx.font = '500 6.8px "JetBrains Mono", monospace';
-  ctx.fillStyle = 'rgba(84, 80, 72, 0.44)';
-  ctx.textAlign = 'center';
-  for (let i = 0; i < hexes.length; i += 1) {
-    const tile = hexes[i];
-    const center = centers[i];
-    if (tile === undefined || center === undefined) continue;
-    if (!isPassableTerrain(tile.terrain) || tile.cityName !== undefined) continue;
-    const h = deterministicHash2D(tile.col, tile.row, 123);
-    if (h > 0.72) {
-      ctx.fillText(String(Math.floor(11 + h * 36)), center.x + 11, center.y + 13);
-    }
-  }
-  ctx.restore();
-
-  // 4f. International dash-dot borders
-  ctx.save();
-  ctx.strokeStyle = 'rgba(104, 64, 64, 0.44)';
-  ctx.lineWidth = 1.35;
-  ctx.setLineDash([7, 3, 1.5, 3]);
-  for (const border of atlasGeo.intlBorders) {
-    tracePolyPath(ctx, border, false);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 4g. Natural meandering 6-river network + tributaries
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const [name, pts] of Object.entries(atlasGeo.rivers)) {
-    if (name === 'rhine') {
-      ctx.strokeStyle = 'rgba(45, 92, 130, 0.25)';
-      ctx.lineWidth = 8.4;
-      tracePolyPath(ctx, pts, false);
-      ctx.stroke();
-      ctx.strokeStyle = '#2A5A80';
-      ctx.lineWidth = 4.6;
-      tracePolyPath(ctx, pts, false);
-      ctx.stroke();
-      ctx.strokeStyle = '#9BC4DF';
-      ctx.lineWidth = 1.7;
-      tracePolyPath(ctx, pts, false);
-      ctx.stroke();
-    } else if (MINOR_TRIBUTARIES.has(name)) {
-      ctx.strokeStyle = 'rgba(78, 124, 156, 0.62)';
-      ctx.lineWidth = 1.35;
-      tracePolyPath(ctx, pts, false);
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = 'rgba(72, 120, 152, 0.22)';
-      ctx.lineWidth = 4.4;
-      tracePolyPath(ctx, pts, false);
-      ctx.stroke();
-      ctx.strokeStyle = '#4B7C9E';
-      ctx.lineWidth = 2.2;
-      tracePolyPath(ctx, pts, false);
-      ctx.stroke();
-      ctx.strokeStyle = '#B8D6E8';
-      ctx.lineWidth = 0.65;
-      tracePolyPath(ctx, pts, false);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
-
-  // 4h. Ordered cased road splines & cross-tied railway splines
-  const roadPolylines = buildOrderedCorridorPolylines(hexes, ROAD_ONLY_CORRIDORS, HEX_SIZE);
-  const railPolylines = buildOrderedCorridorPolylines(hexes, RAIL_CORRIDORS, HEX_SIZE);
-  for (const road of roadPolylines) {
-    drawCasedRoadSpline(ctx, road);
-  }
-  for (const rail of railPolylines) {
-    drawCrossTiedRailSpline(ctx, rail);
-  }
-
-  ctx.restore(); // End landmass clip
-
-  // 5. Crisp engraved charcoal-slate shoreline outline
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#25313A';
-  ctx.lineWidth = 1.45;
-  for (const poly of atlasGeo.allLandPolys) {
-    tracePolyPath(ctx, poly, true);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 6. Sea watermarks
-  ctx.save();
-  ctx.fillStyle = 'rgba(66, 94, 114, 0.54)';
+  ctx.fillStyle = hasRaster ? 'rgba(20, 42, 60, 0.56)' : 'rgba(24, 48, 66, 0.54)';
+  ctx.strokeStyle = hasRaster ? 'rgba(210, 226, 236, 0.42)' : 'rgba(240, 246, 250, 0.35)';
+  ctx.lineWidth = 1.8;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const mark of SEA_LABELS) {
@@ -1212,29 +1053,37 @@ export function bakeOption2AtlasBasemap(
     ctx.translate(pt.x, pt.y);
     if (mark.rot !== 0) ctx.rotate(mark.rot);
     ctx.font = `italic 600 ${String(mark.size)}px Georgia, "Times New Roman", serif`;
-    ctx.fillText(mark.text.split('').join('\u200A'), 0, 0);
+    const txt = mark.text.split('').join('\u200A');
+    ctx.strokeText(txt, 0, 0);
+    ctx.fillText(txt, 0, 0);
     ctx.restore();
   }
   ctx.restore();
 
-  // 7. Wide-tracked regional & neutral country typography
+  // 8. Wide-tracked regional & neutral country typography (subtle cream halo for relief legibility)
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
   for (const region of REGION_LABELS) {
     const pt = geoToWorld(region.col, region.row, HEX_SIZE);
     ctx.font = region.neutral
       ? `700 ${String(region.size)}px Oswald, "Barlow Condensed", system-ui, sans-serif`
       : `600 ${String(region.size)}px Oswald, "Barlow Condensed", system-ui, sans-serif`;
-    ctx.fillStyle = region.neutral ? 'rgba(72, 76, 80, 0.42)' : 'rgba(92, 82, 66, 0.34)';
-    ctx.fillText(region.text.split('').join(' '), pt.x, pt.y);
+    ctx.strokeStyle = 'rgba(246, 239, 222, 0.52)';
+    ctx.lineWidth = 2.2;
+    ctx.fillStyle = region.neutral ? 'rgba(42, 38, 32, 0.58)' : 'rgba(54, 44, 30, 0.48)';
+    const spaced = region.text.split('').join(' ');
+    ctx.strokeText(spaced, pt.x, pt.y);
+    ctx.fillText(spaced, pt.x, pt.y);
   }
   ctx.restore();
 
-  // 8. Curved italic river labels
+  // 9. Curved italic river labels
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
   for (const rl of RIVER_LABELS) {
     const pt = geoToWorld(rl.col, rl.row, HEX_SIZE);
     ctx.save();
@@ -1243,40 +1092,43 @@ export function bakeOption2AtlasBasemap(
     ctx.font = rl.major
       ? 'italic 700 8.5px Georgia, "Times New Roman", serif'
       : 'italic 600 7.5px Georgia, "Times New Roman", serif';
-    ctx.strokeStyle = 'rgba(244, 240, 228, 0.85)';
-    ctx.lineWidth = 2.4;
-    ctx.fillStyle = '#2B5B80';
+    ctx.strokeStyle = 'rgba(248, 242, 226, 0.88)';
+    ctx.lineWidth = 2.6;
+    ctx.fillStyle = '#1B496B';
     ctx.strokeText(rl.text, 0, 0);
     ctx.fillText(rl.text, 0, 0);
     ctx.restore();
   }
   ctx.restore();
 
-  // 9. Siegfried Line drafting label
+  // 10. Siegfried Line drafting label
   ctx.save();
   const wwPt = geoToWorld(23.55, 16.5, HEX_SIZE);
   ctx.translate(wwPt.x, wwPt.y);
   ctx.rotate(1.48);
   ctx.font = '700 7.5px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
-  ctx.strokeStyle = 'rgba(245, 241, 230, 0.9)';
-  ctx.lineWidth = 2.4;
-  ctx.fillStyle = '#7E2324';
+  ctx.strokeStyle = 'rgba(248, 242, 226, 0.94)';
+  ctx.lineWidth = 2.8;
+  ctx.fillStyle = '#7E1E20';
   ctx.strokeText('W E S T W A L L   /   S I E G F R I E D   L I N E', 0, 0);
   ctx.fillText('W E S T W A L L   /   S I E G F R I E D   L I N E', 0, 0);
   ctx.restore();
 
-  // 10. Compass rose in the Bay of Biscay
+  // 11. Compass rose in the Bay of Biscay
   const compassPt = geoToWorld(2.4, 21.8, HEX_SIZE);
   drawCompassRose(ctx, compassPt.x, compassPt.y, 26);
 
-  // 11. Subtle procedural parchment grain overlay
+  // 12. Subtle archival paper micro-grain overlay
   const grainCanvas = createParchmentGrainCanvas();
   if (grainCanvas !== null) {
     const pattern = ctx.createPattern(grainCanvas, 'repeat');
     if (pattern !== null) {
+      ctx.save();
+      ctx.globalAlpha = hasRaster ? 0.45 : 0.85;
       ctx.fillStyle = pattern;
       ctx.fillRect(0, 0, bounds.width, bounds.height);
+      ctx.restore();
     }
   }
 

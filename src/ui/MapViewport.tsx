@@ -40,6 +40,7 @@ import {
   drawAlliedSeaSupplyLanes,
   drawSecondaryHistoricalTowns,
   getAtlasSectorCaption,
+  getShaefBasemapUrl,
 } from './mapAtlasBasemap.ts';
 import type { AtlasVectorGeometry, Segment2D } from './mapAtlasBasemap.ts';
 import {
@@ -463,10 +464,10 @@ export function MapViewport(props: MapViewportProps) {
   const [lensMode, setLensMode] = useState<MapLensMode>('auto');
   const [layerMode, setLayerMode] = useState<MapLayerMode>('terrain');
   const [activeSector, setActiveSector] = useState<MapSector>('center');
-  const [settledCamera, setSettledCamera] = useState<CameraState>({ x: 0, y: 0, zoom: 1.55 });
+  const [settledCamera, setSettledCamera] = useState<CameraState>({ x: 0, y: 0, zoom: 1.75 });
 
-  const cameraRef = useRef<CameraState>({ x: 0, y: 0, zoom: 1.55 });
-  const settledCameraRef = useRef<CameraState>({ x: 0, y: 0, zoom: 1.55 });
+  const cameraRef = useRef<CameraState>({ x: 0, y: 0, zoom: 1.75 });
+  const settledCameraRef = useRef<CameraState>({ x: 0, y: 0, zoom: 1.75 });
   const initializedCameraRef = useRef<boolean>(false);
 
   // Active gesture / animation refs
@@ -494,9 +495,10 @@ export function MapViewport(props: MapViewportProps) {
   const drawRafRef = useRef<number | null>(null);
   const wheelSettleTimerRef = useRef<number | null>(null);
 
-  // Build static map geometry once (30x38 hex centers, polygons, rail links, Option 2 vector atlas)
+  // Build static map geometry once (30x38 hex centers, polygons, rail links, 1944 SHAEF atlas)
   const staticGeoRef = useRef<StaticMapGeometry | null>(null);
   const basemapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const basemapImageRef = useRef<HTMLImageElement | null>(null);
   const staticGeo = useMemo(() => {
     if (staticGeoRef.current === null && publicView.hexes.length > 0) {
       staticGeoRef.current = buildStaticMapGeometry(publicView.hexes);
@@ -678,9 +680,9 @@ export function MapViewport(props: MapViewportProps) {
     const cam = cameraRef.current;
     const liveShowDivs = shouldShowDivisions(cam.zoom, lens, selCorps?.id ?? null);
 
-    // 1. Background cartographic sea + cached Option 2 Western Europe vector basemap
+    // 1. Background cartographic sea + cached 1944 SHAEF shaded-relief basemap
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#DCE5EB';
+    ctx.fillStyle = '#7A9EB4';
     ctx.fillRect(0, 0, vp.width, vp.height);
 
     ctx.save();
@@ -697,6 +699,7 @@ export function MapViewport(props: MapViewportProps) {
         geo.polygons,
         geo.atlasGeo,
         1.75,
+        basemapImageRef.current,
       );
     }
 
@@ -1220,11 +1223,11 @@ export function MapViewport(props: MapViewportProps) {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(245, 241, 230, 0.96)';
-        ctx.lineWidth = 3.2;
-        ctx.fillStyle = isVp ? '#161A1E' : '#2D3338';
-        ctx.strokeText(shortCity, center.x, center.y + 8);
-        ctx.fillText(shortCity, center.x, center.y + 8);
+        ctx.strokeStyle = 'rgba(248, 242, 226, 0.96)';
+        ctx.lineWidth = 3.6;
+        ctx.fillStyle = isVp ? '#16120E' : '#24201B';
+        ctx.strokeText(shortCity, center.x, center.y + 10);
+        ctx.fillText(shortCity, center.x, center.y + 10);
         ctx.restore();
       }
     }
@@ -1465,7 +1468,7 @@ export function MapViewport(props: MapViewportProps) {
       if (!initializedCameraRef.current) {
         initializedCameraRef.current = true;
         const anchor = initialCenterHex ?? { col: 9, row: 13 };
-        const initialCam = centerCameraOnHex(anchor, width, height, 1.55, HEX_SIZE);
+        const initialCam = centerCameraOnHex(anchor, width, height, 1.75, HEX_SIZE);
         cameraRef.current = initialCam;
         settledCameraRef.current = initialCam;
         setSettledCamera(initialCam);
@@ -1517,23 +1520,39 @@ export function MapViewport(props: MapViewportProps) {
     syncOverlayTransform,
   ]);
 
-  // Re-bake cached Option 2 vector basemap once bundled @fontsource web fonts finish loading
+  // Load bundled 1944 SHAEF shaded-relief raster and re-bake cached basemap on image decode & font-ready
   useEffect(() => {
     let cancelled = false;
+    const rebake = () => {
+      if (cancelled) return;
+      const { publicView: view, staticGeo: geo } = renderInputsRef.current;
+      if (view.hexes.length > 0) {
+        basemapCanvasRef.current = bakeOption2AtlasBasemap(
+          view.hexes,
+          geo.centers,
+          geo.polygons,
+          geo.atlasGeo,
+          1.75,
+          basemapImageRef.current,
+        );
+        drawCanvasNow();
+      }
+    };
+
+    if (typeof Image !== 'undefined') {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        if (cancelled) return;
+        basemapImageRef.current = img;
+        rebake();
+      };
+      img.src = getShaefBasemapUrl();
+    }
+
     if (typeof document !== 'undefined' && 'fonts' in document) {
       void document.fonts.ready.then(() => {
-        if (cancelled) return;
-        const { publicView: view, staticGeo: geo } = renderInputsRef.current;
-        if (view.hexes.length > 0) {
-          basemapCanvasRef.current = bakeOption2AtlasBasemap(
-            view.hexes,
-            geo.centers,
-            geo.polygons,
-            geo.atlasGeo,
-            1.75,
-          );
-          drawCanvasNow();
-        }
+        rebake();
       });
     }
     return () => {
@@ -2268,7 +2287,7 @@ export function MapViewport(props: MapViewportProps) {
       readonly isQueuedAttacker: boolean;
     }[] = [];
 
-    const zoomScale = Math.max(0.75, Math.min(1.45, settledCamera.zoom));
+    const offsetScale = Math.max(0.75, Math.min(1.15, settledCamera.zoom * 0.72));
 
     for (const [k, corps] of hexHqMap.entries()) {
       const world = hexToWorld(corps, HEX_SIZE);
@@ -2277,8 +2296,8 @@ export function MapViewport(props: MapViewportProps) {
       }
       const divsOnHex = hexDivsMap.get(k) ?? [];
       const compactCorner = showDivisions && divsOnHex.length > 0;
-      const offsetX = compactCorner ? -13 * zoomScale : 0;
-      const offsetY = compactCorner ? -20 * zoomScale : 0;
+      const offsetX = compactCorner ? -13 * offsetScale : 0;
+      const offsetY = compactCorner ? -16 * offsetScale : 0;
 
       corpsCounters.push({
         corps,
@@ -2302,16 +2321,11 @@ export function MapViewport(props: MapViewportProps) {
           continue;
         }
         let offsetX = 0;
-        let offsetY = 0;
-        if (count === 1 && hasHq) {
-          offsetX = 3 * zoomScale;
-          offsetY = 7 * zoomScale;
-        } else if (count >= 2 && hasHq) {
-          offsetX = idx === 0 ? -7 * zoomScale : 10 * zoomScale;
-          offsetY = idx === 0 ? 8 * zoomScale : 3 * zoomScale;
-        } else if (count >= 2) {
-          offsetX = idx === 0 ? -7 * zoomScale : 7 * zoomScale;
-          offsetY = idx === 0 ? -4 * zoomScale : 5 * zoomScale;
+        let offsetY = hasHq ? 4 * offsetScale : 0;
+        if (count >= 2) {
+          // Tight tabletop card-stack offset: stays strictly inside the hex without burying neighbors
+          offsetX = idx === 0 ? -3.5 * offsetScale : 3.5 * offsetScale;
+          offsetY = (hasHq ? 5 : 0) * offsetScale + (idx === 0 ? -3.5 * offsetScale : 3.5 * offsetScale);
         }
 
         divisionCounters.push({
@@ -2342,8 +2356,8 @@ export function MapViewport(props: MapViewportProps) {
       }
       const k = hexKey(hq.col, hq.row);
       const sharesHex = hexHqMap.has(k) || (hexDivsMap.get(k)?.length ?? 0) > 0;
-      const offsetX = sharesHex ? 18 * zoomScale : 0;
-      const offsetY = sharesHex ? -20 * zoomScale : 0;
+      const offsetX = sharesHex ? 15 * offsetScale : 0;
+      const offsetY = sharesHex ? -16 * offsetScale : 0;
       armyGroupCounters.push({
         hq,
         screenX: world.x * settledCamera.zoom + settledCamera.x + offsetX,
@@ -2405,13 +2419,13 @@ export function MapViewport(props: MapViewportProps) {
   const centerHex = worldToHex(centerWorld, HEX_SIZE) ?? { col: 9, row: 13 };
   const sectorCaption = getAtlasSectorCaption(centerHex, settledCamera.zoom);
 
-  const badgeSize = settledCamera.zoom >= 1.55 ? 24 : settledCamera.zoom >= 1.15 ? 20 : 17;
+  const badgeSize = settledCamera.zoom >= 1.85 ? 20 : settledCamera.zoom >= 1.35 ? 17 : 15;
 
   return (
     <div
       ref={containerRef}
       data-testid="map-viewport"
-      className="relative flex-1 min-h-0 w-full overflow-hidden touch-none select-none bg-[var(--bg-map-sea)]"
+      className="relative flex-1 min-h-0 w-full overflow-hidden touch-none select-none bg-[#7A9EB4]"
       style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -2433,7 +2447,7 @@ export function MapViewport(props: MapViewportProps) {
         className="absolute inset-0 pointer-events-none overflow-hidden"
         style={{ transformOrigin: '0 0', willChange: 'transform' }}
       >
-        {/* Physical Army Group HQ Commander Medallions */}
+        {/* Physical Army Group HQ Compact Brass Portrait Medallions */}
         {(renderedCounters.armyGroupCounters ?? []).map(({ hq, screenX, screenY, isSelected }) => {
           const isVisited = publicView.armyGroupVisitBonus === hq.commander;
           return (
@@ -2453,39 +2467,43 @@ export function MapViewport(props: MapViewportProps) {
                 }
               }}
               title={`${hq.name} HQ — ${hq.commanderName} (${String(hq.col)},${String(hq.row)})`}
-              className={`absolute pointer-events-auto cursor-pointer touch-none select-none flex items-center gap-1 px-1 py-0.5 rounded-[3px] border-[2px] bg-[#FAF7F0] active:brightness-95 ${
-                isSelected
-                  ? 'border-[var(--accent-crimson)] ring-2 ring-[var(--accent-crimson)]/50 z-40'
-                  : 'border-[#B48A3E] z-30'
-              }`}
+              className="absolute pointer-events-auto cursor-pointer touch-none select-none flex flex-col items-center active:brightness-95"
               style={{
                 left: `${screenX.toFixed(1)}px`,
                 top: `${screenY.toFixed(1)}px`,
                 transform: 'translate(-50%, -50%)',
-                boxShadow: '1.5px 1.5px 0 rgba(31,35,38,0.75)',
+                zIndex: isSelected ? 40 : 30,
                 WebkitTouchCallout: 'none',
               }}
             >
-              <CommanderPortrait
-                portraitId={hq.portraitId}
-                alt={hq.commanderName}
-                size={settledCamera.zoom >= 1.1 ? 22 : 18}
-                className="shrink-0"
-              />
-              <div className="flex flex-col leading-none pr-0.5">
-                <span
-                  className="text-[7.5px] font-bold uppercase tracking-tight text-[var(--ink-primary)] whitespace-nowrap"
-                  style={{ fontFamily: 'var(--font-mono)' }}
-                >
-                  {hq.shortLabel}
-                </span>
-                <span
-                  className="text-[6.5px] font-semibold uppercase tracking-tight text-[#7A5920] whitespace-nowrap"
-                  style={{ fontFamily: 'var(--font-mono)' }}
-                >
-                  {isVisited ? '★ COORD' : 'AG HQ'}
-                </span>
+              <div
+                className={`rounded-full overflow-hidden border-[2px] bg-[#FAF7F0] ${
+                  isSelected
+                    ? 'border-[var(--accent-crimson)] ring-2 ring-[var(--accent-crimson)]/50'
+                    : 'border-[#B48A3E]'
+                }`}
+                style={{ boxShadow: '1.5px 1.5px 0 rgba(31,35,38,0.75)' }}
+              >
+                <CommanderPortrait
+                  portraitId={hq.portraitId}
+                  alt={hq.commanderName}
+                  size={settledCamera.zoom >= 1.3 ? 22 : 18}
+                  className="block rounded-full"
+                />
               </div>
+              <span
+                className={`-mt-1 px-1 py-[0.5px] rounded-[2px] border text-[6.5px] font-bold uppercase leading-none whitespace-nowrap ${
+                  isVisited
+                    ? 'bg-[#B48A3E] text-[#FAF7F0] border-[#1F2326]'
+                    : 'bg-[#FAF7F0] text-[#5C4114] border-[#B48A3E]'
+                }`}
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  boxShadow: '1px 1px 0 rgba(31,35,38,0.55)',
+                }}
+              >
+                {isVisited ? `★${hq.shortLabel.split(' ')[0] ?? hq.shortLabel}` : hq.shortLabel}
+              </span>
             </div>
           );
         })}
@@ -2498,7 +2516,7 @@ export function MapViewport(props: MapViewportProps) {
               corps.side === 'axis' && attackableHexKeys.has(hexKey(corps.col, corps.row));
 
             if (compactCorner) {
-              // Compact HQ medallion positioned clear above stacked division headers
+              // Compact HQ corner pip tucked cleanly inside hex corner
               return (
                 <div
                   key={`hq-${corps.id}`}
@@ -2516,7 +2534,7 @@ export function MapViewport(props: MapViewportProps) {
                     }
                   }}
                   title={`${corps.name} HQ (${corps.commanderName})`}
-                  className={`absolute pointer-events-auto cursor-pointer touch-none select-none flex items-center justify-center gap-0.5 min-w-[34px] min-h-[24px] px-1.5 py-0.5 rounded-[2px] border-[1.5px] transition-shadow active:brightness-110 ${
+                  className={`absolute pointer-events-auto cursor-pointer touch-none select-none flex items-center justify-center gap-0.5 min-w-[26px] min-h-[18px] px-1 py-[1px] rounded-[2px] border-[1.5px] transition-shadow active:brightness-110 ${
                     isSelected
                       ? 'border-[var(--accent-crimson)] ring-2 ring-[var(--accent-crimson)]/50 z-30'
                       : isEnemyAttackable
@@ -2532,9 +2550,9 @@ export function MapViewport(props: MapViewportProps) {
                     WebkitTouchCallout: 'none',
                   }}
                 >
-                  <UnitInsignia insigniaId={corps.insigniaId} size={13} className="shrink-0" />
+                  <UnitInsignia insigniaId={corps.insigniaId} size={11} className="shrink-0" />
                   <span
-                    className="text-[7.5px] font-bold leading-none text-[#FAF7F0] tracking-tight whitespace-nowrap"
+                    className="text-[6.5px] font-bold leading-none text-[#FAF7F0] tracking-tight whitespace-nowrap"
                     style={{ fontFamily: 'var(--font-mono)' }}
                   >
                     HQ
@@ -2573,7 +2591,7 @@ export function MapViewport(props: MapViewportProps) {
                   top: `${screenY.toFixed(1)}px`,
                   transform: 'translate(-50%, -50%)',
                   backgroundColor: bgFill,
-                  minWidth: settledCamera.zoom >= 1.1 ? '44px' : '38px',
+                  minWidth: settledCamera.zoom >= 1.1 ? '38px' : '34px',
                   boxShadow: '1.5px 1.5px 0 rgba(31,35,38,0.65)',
                   WebkitTouchCallout: 'none',
                 }}
@@ -2581,12 +2599,12 @@ export function MapViewport(props: MapViewportProps) {
                 <div className="flex items-center gap-0.5">
                   <UnitInsignia
                     insigniaId={corps.insigniaId}
-                    size={settledCamera.zoom >= 1.1 ? 20 : 16}
+                    size={settledCamera.zoom >= 1.1 ? 17 : 14}
                     className="shrink-0"
                   />
                   {corps.attachedAirWings > 0 && (
                     <span
-                      className="text-[7px] font-bold px-0.5 rounded-[1px] bg-[#FAF7F0] text-[var(--accent-navy)] leading-tight"
+                      className="text-[6.5px] font-bold px-0.5 rounded-[1px] bg-[#FAF7F0] text-[var(--accent-navy)] leading-tight"
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
                       A{corps.attachedAirWings}
@@ -2594,7 +2612,7 @@ export function MapViewport(props: MapViewportProps) {
                   )}
                 </div>
                 <span
-                  className="text-[8px] font-bold uppercase leading-tight text-[#FAF7F0] tracking-[0.02em] whitespace-nowrap mt-0.5"
+                  className="text-[7.5px] font-bold uppercase leading-tight text-[#FAF7F0] tracking-[0.02em] whitespace-nowrap mt-0.5"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
                   {formatShortCorpsLabel(corps)}
@@ -2603,7 +2621,7 @@ export function MapViewport(props: MapViewportProps) {
                 <div className="flex items-center justify-center gap-0.5 mt-0.5">
                   {corps.side === 'allies' && (
                     <span
-                      className="text-[6.5px] leading-none px-0.5 bg-[#FAF7F0]/20 text-[#FAF7F0] rounded-[1px]"
+                      className="text-[6px] leading-none px-0.5 bg-[#FAF7F0]/20 text-[#FAF7F0] rounded-[1px]"
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
                       {getPostureShortTag(corps.posture)}
@@ -2614,7 +2632,7 @@ export function MapViewport(props: MapViewportProps) {
                       {activeDivs.map((d) => (
                         <span
                           key={d.id}
-                          className="w-[5px] h-[5px] rounded-[1px] border border-[#FAF7F0]/75"
+                          className="w-[4.5px] h-[4.5px] rounded-[1px] border border-[#FAF7F0]/75"
                           style={{ backgroundColor: getSupplyDotColor(d.supplyStatus) }}
                         />
                       ))}
@@ -2626,7 +2644,7 @@ export function MapViewport(props: MapViewportProps) {
           },
         )}
 
-        {/* Individual Division Counters (Historical Shoulder Patch SVG + [ATK-DEF-MOV] strip) */}
+        {/* Individual Division Counters (Compact Historical Shoulder Patch SVG + [ATK-DEF-MOV] strip) */}
         {renderedCounters.divisionCounters.map(
           ({
             division,
@@ -2680,9 +2698,9 @@ export function MapViewport(props: MapViewportProps) {
                   left: `${screenX.toFixed(1)}px`,
                   top: `${screenY.toFixed(1)}px`,
                   transform: 'translate(-50%, -50%)',
-                  width: settledCamera.zoom >= 1.75 ? '48px' : '42px',
+                  width: settledCamera.zoom >= 1.85 ? '38px' : '34px',
                   backgroundColor: isAxis ? '#393E43' : '#FAF7F0',
-                  boxShadow: '1.5px 1.5px 0 rgba(31,35,38,0.55)',
+                  boxShadow: '1.5px 1.5px 0 rgba(31,35,38,0.6)',
                   zIndex: isSelected ? 35 : 12 + stackIndex,
                   WebkitTouchCallout: 'none',
                 }}
@@ -2693,19 +2711,19 @@ export function MapViewport(props: MapViewportProps) {
                   style={{ backgroundColor: headerBg }}
                 >
                   <span
-                    className="text-[7.5px] font-semibold leading-none text-[#FAF7F0] truncate"
+                    className="text-[6.8px] font-semibold leading-none text-[#FAF7F0] truncate"
                     style={{ fontFamily: 'var(--font-display)' }}
                   >
                     {formatShortDivisionLabel(division)}
                   </span>
                   <span
-                    className="w-[5px] h-[5px] rounded-full shrink-0 border border-[#FAF7F0]/80"
+                    className="w-[4.5px] h-[4.5px] rounded-full shrink-0 border border-[#FAF7F0]/80"
                     style={{ backgroundColor: getSupplyDotColor(division.supplyStatus) }}
                   />
                 </div>
 
                 {/* Center Historical Shoulder Patch SVG */}
-                <div className="relative py-[2px] flex items-center justify-center w-full">
+                <div className="relative py-[1.5px] flex items-center justify-center w-full">
                   <UnitInsignia
                     insigniaId={division.insigniaId}
                     size={badgeSize}
@@ -2713,7 +2731,7 @@ export function MapViewport(props: MapViewportProps) {
                   />
                   {outOfCmd && (
                     <span
-                      className="absolute top-0 right-0.5 text-[7px] font-bold px-0.5 leading-tight bg-[#C47F17] text-[#FAF7F0] rounded-[1px]"
+                      className="absolute top-0 right-0.5 text-[6.5px] font-bold px-0.5 leading-tight bg-[#C47F17] text-[#FAF7F0] rounded-[1px]"
                       style={{ fontFamily: 'var(--font-mono)' }}
                       title="Out of Command Radius (-20%)"
                     >
@@ -2722,7 +2740,7 @@ export function MapViewport(props: MapViewportProps) {
                   )}
                   {(division.hasAttacked || isQueuedAttacker) && (
                     <span
-                      className="absolute bottom-0 right-0.5 text-[6.5px] font-bold px-0.5 leading-tight bg-[#9E2A2B] text-[#FAF7F0] rounded-[1px]"
+                      className="absolute bottom-0 right-0.5 text-[6px] font-bold px-0.5 leading-tight bg-[#9E2A2B] text-[#FAF7F0] rounded-[1px]"
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
                       ATK
@@ -2730,7 +2748,7 @@ export function MapViewport(props: MapViewportProps) {
                   )}
                   {stackCount > 1 && stackIndex === 1 && (
                     <span
-                      className="absolute top-0 left-0.5 text-[6.5px] font-bold px-0.5 leading-tight bg-[#1F2326] text-[#FAF7F0] rounded-[1px]"
+                      className="absolute top-0 left-0.5 text-[6px] font-bold px-0.5 leading-tight bg-[#1F2326] text-[#FAF7F0] rounded-[1px]"
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
                       ×{stackCount}
@@ -2740,7 +2758,7 @@ export function MapViewport(props: MapViewportProps) {
 
                 {/* Monospace [ATK-DEF-MOV] Strip */}
                 <div
-                  className={`w-full text-center text-[7.5px] font-semibold leading-none py-[1.5px] border-t ${
+                  className={`w-full text-center text-[6.5px] font-semibold leading-none py-[1px] border-t ${
                     isAxis
                       ? 'border-[#545B61] text-[#FAF7F0] bg-[#2E3236]'
                       : 'border-[var(--border-hairline)] text-[var(--ink-primary)] bg-[var(--bg-paper)]'
@@ -2751,7 +2769,7 @@ export function MapViewport(props: MapViewportProps) {
                 </div>
 
                 {/* Strength Bar */}
-                <div className="w-full h-[3px] bg-[#1F2326]/20">
+                <div className="w-full h-[2.5px] bg-[#1F2326]/20">
                   <div
                     className="h-full"
                     style={{ width: `${String(strengthPct)}%`, backgroundColor: strengthColor }}

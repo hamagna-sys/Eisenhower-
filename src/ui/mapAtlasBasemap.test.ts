@@ -13,6 +13,7 @@ import {
   deterministicHash2D,
   geoToWorld,
   getAtlasSectorCaption,
+  getShaefBasemapUrl,
   SECONDARY_TOWNS,
 } from './mapAtlasBasemap.ts';
 
@@ -86,5 +87,6 @@ describe('mapAtlasBasemap — Option 2 Western Europe vector geometry & helpers'
     assert.match(getAtlasSectorCaption({ col: 8, row: 13 }, 1.7), /NORMANDY/);
     assert.match(getAtlasSectorCaption({ col: 19, row: 8 }, 1.4), /BENELUX/);
     assert.match(getAtlasSectorCaption({ col: 15, row: 15 }, 0.8), /WESTERN FRONT/);
+    assert.match(getShaefBasemapUrl(), /maps\/western_front_shaef_1944\.jpg$/);
   });
 });
