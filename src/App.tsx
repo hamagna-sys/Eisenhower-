@@ -1,8 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  ANTWERP_HEX,
-  HISTORICAL_DEFAULT_STAFF,
-  SCHELDT_ESTUARY_HEXES,
   TERRAIN_DEFENSE_MOD,
   toPublicCampaignView,
 } from './engine/types.ts';
@@ -11,12 +8,16 @@ import type {
   Corps,
   Division,
   HexCoord,
+  LandingSite,
   OrderPacket,
   PostureType,
   StandingOrderType,
+  StrategicAirMissionType,
+  TurnPhase,
   WeatherType,
 } from './engine/types.ts';
 import {
+  computeSupplyDistances,
   crossesRiver,
   getActiveDivisionsAt,
   getCorpsHQsAt,
@@ -32,7 +33,6 @@ import {
   isDivisionCommandExempt,
   isPassableTerrain,
   isScheldtCleared,
-  computeSupplyDistances,
 } from './engine/hexMath.ts';
 import type { ReachableHexEntry } from './engine/hexMath.ts';
 import { isIntactRhineBridgeEdge, validateAttackOrder } from './engine/combat.ts';
@@ -43,20 +43,51 @@ import {
   endTurn,
   previewCombatOdds,
 } from './engine/turnLoop.ts';
-import { STAFF_SLOTS, getStaffOfficer, resolveStaffModifiers } from './data/staffRoster.ts';
-import { FiveStarRing, UnitInsignia } from './ui/UnitInsignia.tsx';
+import type { TurnZeroConfig } from './engine/turnLoop.ts';
+import { resolveStaffModifiers } from './data/staffRoster.ts';
+import { CommanderPortrait } from './ui/CommanderPortrait.tsx';
+import { CorpsDrawer } from './ui/CorpsDrawer.tsx';
+import { HqSupplyDrawer } from './ui/HqSupplyDrawer.tsx';
+import type { HqSupplyTab } from './ui/HqSupplyDrawer.tsx';
 import { MapViewport } from './ui/MapViewport.tsx';
 import type {
   ActiveAttackPreview,
   CombatModifierTag,
-  MapFocusRequest,
+  MapFocusTarget,
+  PickingAirborneDropState,
+  PickingStrategicAirState,
 } from './ui/MapViewport.tsx';
+import {
+  exportCampaignJson,
+  importCampaignJson,
+  loadCampaignFromStorage,
+  peekSavedCampaignSummary,
+  saveCampaignToStorage,
+} from './ui/saveStorage.ts';
+import type { SavedCampaignSummary } from './ui/saveStorage.ts';
+import { SitrepModal } from './ui/SitrepModal.tsx';
+import { TurnZeroWizard } from './ui/TurnZeroWizard.tsx';
+import { FiveStarRing, UnitInsignia } from './ui/UnitInsignia.tsx';
 
-type ActiveModal = 'none' | 'theater_summary' | 'sitrep' | 'staff' | 'supply';
+type AppScreen = 'wizard' | 'play';
+type ActiveModal = 'none' | 'theater_summary' | 'sitrep' | 'hq';
 
 interface SelectionState {
   readonly divisionId: string | null;
   readonly corpsId: string | null;
+}
+
+interface UndoSnapshot {
+  readonly state: CampaignState;
+  readonly orderHistory: readonly OrderPacket[];
+}
+
+interface BootSession {
+  readonly screen: AppScreen;
+  readonly campaignState: CampaignState | null;
+  readonly orderHistory: readonly OrderPacket[];
+  readonly savedSummary: SavedCampaignSummary | null;
+  readonly statusNotice: string | null;
 }
 
 const MONTH_ABBR: readonly string[] = [
@@ -74,7 +105,28 @@ const MONTH_ABBR: readonly string[] = [
   'DEC',
 ] as const;
 
-const NORMANDY_CENTER: HexCoord = { col: 9, row: 13 };
+const LANDING_SITE_CENTERS: Readonly<Record<LandingSite, HexCoord>> = {
+  normandy: { col: 9, row: 13 },
+  pas_de_calais: { col: 14, row: 8 },
+  brittany: { col: 4, row: 18 },
+  flanders: { col: 16, row: 7 },
+};
+
+const LANDING_SITE_LABELS: Readonly<Record<LandingSite, string>> = {
+  normandy: 'NORMANDY',
+  pas_de_calais: 'PAS-DE-CALAIS',
+  brittany: 'BRITTANY',
+  flanders: 'FLANDERS COAST',
+};
+
+const OPERATIONAL_ONLY_ORDER_TYPES: ReadonlySet<OrderPacket['type']> = new Set([
+  'MOVE_DIVISION',
+  'MOVE_CORPS_HQ',
+  'SET_CORPS_STANDING_ORDER',
+  'ATTACK_HEX',
+  'AIRBORNE_DROP',
+  'END_TURN',
+]);
 
 function formatDisplayDate(dateISO: string): string {
   const parts = dateISO.split('-');
@@ -95,6 +147,21 @@ function formatWeatherShort(weather: WeatherType): string {
       return 'RAIN/MUD';
     case 'snow_freeze':
       return 'SNOW';
+  }
+}
+
+function formatPhaseShort(phase: TurnPhase): string {
+  switch (phase) {
+    case 'BRIEFING':
+      return 'BRIEF';
+    case 'COMMAND_LOGISTICS':
+      return 'HQ/LOG';
+    case 'OPERATIONAL':
+      return 'OPS';
+    case 'RESOLUTION':
+      return 'RES';
+    case 'AI_AND_ADVANCE':
+      return 'OBW';
   }
 }
 
@@ -124,43 +191,86 @@ function hasUnresolvedCurrentDispatch(state: CampaignState): boolean {
 }
 
 /**
- * Advances through BRIEFING and COMMAND_LOGISTICS using live engine `applyOrder` calls
- * when no actionable dispatch awaits a player reply, opening directly in OPERATIONAL play.
+ * Advances cleanly from BRIEFING -> COMMAND_LOGISTICS via the real engine `applyOrder`
+ * when no unresolved current-turn cable awaits a reply, leaving HQ/Supply/Air/Staff/Corps
+ * logistics orders open until the player initiates operational movement or attacks.
  */
-function advanceToOperationalIfClear(initial: CampaignState): CampaignState {
-  let curr = initial;
-  if (curr.outcome.status !== 'in_progress') {
-    return curr;
+function advancePastBriefingIfClear(
+  initial: CampaignState,
+  history: readonly OrderPacket[],
+): { readonly state: CampaignState; readonly orderHistory: readonly OrderPacket[] } {
+  if (initial.outcome.status !== 'in_progress' || initial.phase !== 'BRIEFING') {
+    return { state: initial, orderHistory: history };
   }
-  if (curr.phase === 'BRIEFING') {
-    if (hasUnresolvedCurrentDispatch(curr)) {
-      return curr;
-    }
-    const res = applyOrder(curr, { type: 'ADVANCE_PHASE', side: 'allies' });
-    if (res.ok) {
-      curr = res.state;
-    }
+  if (hasUnresolvedCurrentDispatch(initial)) {
+    return { state: initial, orderHistory: history };
   }
-  if (curr.phase === 'COMMAND_LOGISTICS') {
-    const res = applyOrder(curr, { type: 'ADVANCE_PHASE', side: 'allies' });
-    if (res.ok) {
-      curr = res.state;
-    }
+  const advanceOrder: OrderPacket = { type: 'ADVANCE_PHASE', side: 'allies' };
+  const res = applyOrder(initial, advanceOrder);
+  if (!res.ok) {
+    return { state: initial, orderHistory: history };
   }
-  return curr;
+  return {
+    state: res.state,
+    orderHistory: [...history, advanceOrder],
+  };
 }
 
-function createInitialNormandyCampaign(): CampaignState {
-  const fresh = createCampaignState(
-    {
-      landingSite: 'normandy',
-      commitDragoon: true,
-      launchDate: '1944-06-06',
-    },
-    HISTORICAL_DEFAULT_STAFF,
-    19440606,
-  );
-  return advanceToOperationalIfClear(fresh);
+/**
+ * Ensures the engine state reaches OPERATIONAL before dispatching Operational orders
+ * (MOVE_DIVISION, MOVE_CORPS_HQ, SET_CORPS_STANDING_ORDER, ATTACK_HEX, AIRBORNE_DROP, END_TURN).
+ */
+function advanceToOperationalIfClear(
+  initial: CampaignState,
+  history: readonly OrderPacket[],
+): { readonly state: CampaignState; readonly orderHistory: readonly OrderPacket[] } {
+  const afterBriefing = advancePastBriefingIfClear(initial, history);
+  let curr = afterBriefing.state;
+  let currHistory = afterBriefing.orderHistory;
+
+  if (curr.outcome.status !== 'in_progress') {
+    return { state: curr, orderHistory: currHistory };
+  }
+  if (curr.phase === 'COMMAND_LOGISTICS') {
+    const advanceOrder: OrderPacket = { type: 'ADVANCE_PHASE', side: 'allies' };
+    const res = applyOrder(curr, advanceOrder);
+    if (res.ok) {
+      curr = res.state;
+      currHistory = [...currHistory, advanceOrder];
+    }
+  }
+  return { state: curr, orderHistory: currHistory };
+}
+
+function getCampaignFocusCenter(state: CampaignState): HexCoord {
+  if (state.turn <= 1) {
+    return LANDING_SITE_CENTERS[state.overlordPlan.landingSite];
+  }
+  const firstAlliedCorps = state.corps.find((c) => c.side === 'allies');
+  if (firstAlliedCorps !== undefined) {
+    return { col: firstAlliedCorps.col, row: firstAlliedCorps.row };
+  }
+  return LANDING_SITE_CENTERS[state.overlordPlan.landingSite];
+}
+
+function initializeBootSession(): BootSession {
+  const loaded = loadCampaignFromStorage();
+  if (loaded.ok) {
+    return {
+      screen: 'play',
+      campaignState: loaded.state,
+      orderHistory: [...loaded.orderHistory],
+      savedSummary: peekSavedCampaignSummary(),
+      statusNotice: `RESUMED TURN ${String(loaded.state.turn)} • ${formatDisplayDate(loaded.state.dateISO)}`,
+    };
+  }
+  return {
+    screen: 'wizard',
+    campaignState: null,
+    orderHistory: [],
+    savedSummary: peekSavedCampaignSummary(),
+    statusNotice: null,
+  };
 }
 
 function buildModifierTags(
@@ -227,9 +337,7 @@ function buildModifierTags(
 
   // Command Radius
   if (
-    attackers.some(
-      (a) => !a.division.inCommandRadius && !isDivisionCommandExempt(a.division),
-    )
+    attackers.some((a) => !a.division.inCommandRadius && !isDivisionCommandExempt(a.division))
   ) {
     tags.push({ label: 'OUT OF CMD -20%', tone: 'warn' });
   }
@@ -259,72 +367,218 @@ function buildModifierTags(
 }
 
 export function App() {
-  const [campaignState, setCampaignState] = useState<CampaignState>(() =>
-    createInitialNormandyCampaign(),
-  );
-  const [undoSnapshot, setUndoSnapshot] = useState<CampaignState | null>(null);
+  const [boot] = useState<BootSession>(() => initializeBootSession());
+
+  const [screen, setScreen] = useState<AppScreen>(boot.screen);
+  const [campaignState, setCampaignState] = useState<CampaignState | null>(boot.campaignState);
+  const [orderHistory, setOrderHistory] = useState<readonly OrderPacket[]>(boot.orderHistory);
+  const [savedSummary, setSavedSummary] = useState<SavedCampaignSummary | null>(boot.savedSummary);
+  const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
+
   const [selection, setSelection] = useState<SelectionState>({
     divisionId: null,
     corpsId: null,
   });
+  const [inspectedCorpsId, setInspectedCorpsId] = useState<string | null>(null);
   const [pickingStandingOrderCorpsId, setPickingStandingOrderCorpsId] = useState<string | null>(
     null,
   );
+  const [pickingAirborneDrop, setPickingAirborneDrop] =
+    useState<PickingAirborneDropState | null>(null);
+  const [pickingStrategicAir, setPickingStrategicAir] =
+    useState<PickingStrategicAirState | null>(null);
   const [previewDraft, setPreviewDraft] = useState<{
     readonly targetCoord: HexCoord;
     readonly attackerIds: readonly string[];
   } | null>(null);
-  const [activeModal, setActiveModal] = useState<ActiveModal>('none');
-  const [hasUnreadSitrep, setHasUnreadSitrep] = useState<boolean>(false);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [focusRequest, setFocusRequest] = useState<MapFocusRequest | null>(null);
 
-  // Strictly project player-facing state via toPublicCampaignView — ZERO numeric Trust access!
-  const publicView = useMemo(() => toPublicCampaignView(campaignState), [campaignState]);
+  const [activeModal, setActiveModal] = useState<ActiveModal>('none');
+  const [hqInitialTab, setHqInitialTab] = useState<HqSupplyTab>('supply');
+  const [hasUnreadSitrep, setHasUnreadSitrep] = useState<boolean>(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(boot.statusNotice);
+  const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
+
+  const focusNonceRef = useRef<number>(1);
+  const nextFocusNonce = useCallback(() => {
+    focusNonceRef.current += 1;
+    return focusNonceRef.current;
+  }, []);
+
+  const clearInteractiveModes = useCallback(() => {
+    setPreviewDraft(null);
+    setPickingStandingOrderCorpsId(null);
+    setPickingAirborneDrop(null);
+    setPickingStrategicAir(null);
+  }, []);
+
+  // -------------------------------------------------------------------------
+  // Turn 0 Launch, Resume, Import/Export & New Campaign Handlers
+  // -------------------------------------------------------------------------
+  const handleLaunchCampaign = useCallback(
+    (config: TurnZeroConfig) => {
+      const created = createCampaignState(config);
+      const { state: readyState, orderHistory: readyHistory } = advancePastBriefingIfClear(
+        created,
+        [],
+      );
+      saveCampaignToStorage(readyState, readyHistory);
+
+      const center = LANDING_SITE_CENTERS[readyState.overlordPlan.landingSite];
+      setCampaignState(readyState);
+      setOrderHistory(readyHistory);
+      setSavedSummary(peekSavedCampaignSummary());
+      setUndoSnapshot(null);
+      setSelection({ divisionId: null, corpsId: null });
+      setInspectedCorpsId(null);
+      clearInteractiveModes();
+      setActiveModal('none');
+      setHasUnreadSitrep(false);
+      setStatusNotice(
+        `OVERLORD LAUNCHED • ${LANDING_SITE_LABELS[readyState.overlordPlan.landingSite]} • ${formatDisplayDate(readyState.dateISO)}`,
+      );
+      setFocusTarget({
+        col: center.col,
+        row: center.row,
+        zoom: 1.55,
+        nonce: nextFocusNonce(),
+      });
+      setScreen('play');
+    },
+    [clearInteractiveModes, nextFocusNonce],
+  );
+
+  const handleContinueSaved = useCallback(() => {
+    const loaded = loadCampaignFromStorage();
+    if (!loaded.ok) {
+      setSavedSummary(peekSavedCampaignSummary());
+      return;
+    }
+    const center = getCampaignFocusCenter(loaded.state);
+    setCampaignState(loaded.state);
+    setOrderHistory([...loaded.orderHistory]);
+    setSavedSummary(peekSavedCampaignSummary());
+    setUndoSnapshot(null);
+    setSelection({ divisionId: null, corpsId: null });
+    setInspectedCorpsId(null);
+    clearInteractiveModes();
+    setActiveModal('none');
+    setHasUnreadSitrep(false);
+    setStatusNotice(
+      `RESUMED TURN ${String(loaded.state.turn)} • ${formatDisplayDate(loaded.state.dateISO)}`,
+    );
+    setFocusTarget({
+      col: center.col,
+      row: center.row,
+      zoom: 1.5,
+      nonce: nextFocusNonce(),
+    });
+    setScreen('play');
+  }, [clearInteractiveModes, nextFocusNonce]);
+
+  const handleExportSaveJson = useCallback((): string => {
+    if (campaignState === null) return '';
+    return exportCampaignJson(campaignState, orderHistory);
+  }, [campaignState, orderHistory]);
+
+  const handleImportSaveJson = useCallback(
+    (json: string): { readonly ok: boolean; readonly error?: string } => {
+      const res = importCampaignJson(json);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      saveCampaignToStorage(res.state, res.orderHistory);
+      const center = getCampaignFocusCenter(res.state);
+      setCampaignState(res.state);
+      setOrderHistory([...res.orderHistory]);
+      setSavedSummary(peekSavedCampaignSummary());
+      setUndoSnapshot(null);
+      setSelection({ divisionId: null, corpsId: null });
+      setInspectedCorpsId(null);
+      clearInteractiveModes();
+      setActiveModal('none');
+      setHasUnreadSitrep(hasUnresolvedCurrentDispatch(res.state));
+      setStatusNotice(
+        `IMPORTED TURN ${String(res.state.turn)} • ${formatDisplayDate(res.state.dateISO)}`,
+      );
+      setFocusTarget({
+        col: center.col,
+        row: center.row,
+        zoom: 1.5,
+        nonce: nextFocusNonce(),
+      });
+      setScreen('play');
+      return { ok: true };
+    },
+    [clearInteractiveModes, nextFocusNonce],
+  );
+
+  const handleNewCampaign = useCallback(() => {
+    setSavedSummary(peekSavedCampaignSummary());
+    setActiveModal('none');
+    setInspectedCorpsId(null);
+    setSelection({ divisionId: null, corpsId: null });
+    clearInteractiveModes();
+    setScreen('wizard');
+  }, [clearInteractiveModes]);
+
+  // -------------------------------------------------------------------------
+  // Strictly Projected Public UI View (ZERO Numeric Trust Access)
+  // -------------------------------------------------------------------------
+  const publicView = useMemo(
+    () => (campaignState !== null ? toPublicCampaignView(campaignState) : null),
+    [campaignState],
+  );
 
   const currentVP = useMemo(
-    () => computeAlliedVictoryPoints(campaignState),
+    () => (campaignState !== null ? computeAlliedVictoryPoints(campaignState) : 0),
     [campaignState],
   );
 
   const staffMods = useMemo(
-    () => resolveStaffModifiers(publicView.staff),
-    [publicView.staff],
+    () => (publicView !== null ? resolveStaffModifiers(publicView.staff) : null),
+    [publicView],
   );
 
-  const scheldtCleared = useMemo(() => isScheldtCleared(campaignState), [campaignState]);
+  const scheldtCleared = useMemo(
+    () => (campaignState !== null ? isScheldtCleared(campaignState) : false),
+    [campaignState],
+  );
 
   const supplyDistances = useMemo(
-    () => computeSupplyDistances(campaignState, 'allies'),
+    () =>
+      campaignState !== null
+        ? computeSupplyDistances(campaignState, 'allies')
+        : new Map<string, number>(),
     [campaignState],
   );
 
   const supplyTraceRange = useMemo(
-    () => getSupplyTraceRange(campaignState, 'allies'),
+    () => (campaignState !== null ? getSupplyTraceRange(campaignState, 'allies') : 10),
     [campaignState],
   );
 
-  const unresolvedDispatch = useMemo(
-    () =>
+  const unresolvedDispatch = useMemo(() => {
+    if (publicView === null) return null;
+    return (
       publicView.dispatches.find(
         (d) => d.requiresReply && !d.resolved && d.turnReceived === publicView.turn,
-      ) ?? null,
-    [publicView.dispatches, publicView.turn],
-  );
+      ) ?? null
+    );
+  }, [publicView]);
 
   const pendingAttackerIds = useMemo(() => {
     const set = new Set<string>();
+    if (publicView === null) return set;
     for (const atk of publicView.pendingAttacks) {
       for (const id of atk.attackerDivisionIds) {
         set.add(id);
       }
     }
     return set;
-  }, [publicView.pendingAttacks]);
+  }, [publicView]);
 
-  // Selected Division / Corps resolution
   const selectedDivisionEntry = useMemo(() => {
-    if (selection.divisionId === null) return null;
+    if (publicView === null || selection.divisionId === null) return null;
     for (const corps of publicView.corps) {
       for (const division of corps.divisions) {
         if (division.id === selection.divisionId && isActiveDivision(division)) {
@@ -333,20 +587,26 @@ export function App() {
       }
     }
     return null;
-  }, [publicView.corps, selection.divisionId]);
+  }, [publicView, selection.divisionId]);
 
   const selectedCorps = useMemo(() => {
-    if (selection.corpsId === null) return null;
+    if (publicView === null || selection.corpsId === null) return null;
     return publicView.corps.find((c) => c.id === selection.corpsId) ?? null;
-  }, [publicView.corps, selection.corpsId]);
+  }, [publicView, selection.corpsId]);
+
+  const isAnyHexPickActive =
+    pickingStandingOrderCorpsId !== null ||
+    pickingAirborneDrop !== null ||
+    pickingStrategicAir !== null;
+
+  const isInteractivePlayPhase =
+    publicView !== null &&
+    publicView.outcome.status === 'in_progress' &&
+    (publicView.phase === 'COMMAND_LOGISTICS' || publicView.phase === 'OPERATIONAL');
 
   // Live Reachable Movement Hexes (Allied Division OR Allied Corps HQ)
   const reachableHexes = useMemo<ReadonlyMap<string, ReachableHexEntry>>(() => {
-    if (
-      pickingStandingOrderCorpsId !== null ||
-      publicView.phase !== 'OPERATIONAL' ||
-      publicView.outcome.status !== 'in_progress'
-    ) {
+    if (campaignState === null || isAnyHexPickActive || !isInteractivePlayPhase) {
       return new Map<string, ReachableHexEntry>();
     }
     if (selectedDivisionEntry !== null && selectedDivisionEntry.division.side === 'allies') {
@@ -366,10 +626,9 @@ export function App() {
     return new Map<string, ReachableHexEntry>();
   }, [
     campaignState,
+    isAnyHexPickActive,
+    isInteractivePlayPhase,
     pendingAttackerIds,
-    pickingStandingOrderCorpsId,
-    publicView.outcome.status,
-    publicView.phase,
     selectedCorps,
     selectedDivisionEntry,
   ]);
@@ -377,11 +636,7 @@ export function App() {
   // Live Attackable Adjacent Enemy Hexes for selected Allied Division
   const attackableHexKeys = useMemo<ReadonlySet<string>>(() => {
     const keys = new Set<string>();
-    if (
-      pickingStandingOrderCorpsId !== null ||
-      publicView.phase !== 'OPERATIONAL' ||
-      publicView.outcome.status !== 'in_progress'
-    ) {
+    if (campaignState === null || isAnyHexPickActive || !isInteractivePlayPhase) {
       return keys;
     }
     if (selectedDivisionEntry === null || selectedDivisionEntry.division.side !== 'allies') {
@@ -410,25 +665,27 @@ export function App() {
     return keys;
   }, [
     campaignState,
+    isAnyHexPickActive,
+    isInteractivePlayPhase,
     pendingAttackerIds,
-    pickingStandingOrderCorpsId,
-    publicView.outcome.status,
-    publicView.phase,
     selectedDivisionEntry,
   ]);
 
   // Live Combat Odds Preview (supports multi-division converging attacks)
   const attackPreview = useMemo<ActiveAttackPreview | null>(() => {
-    if (previewDraft === null || publicView.phase !== 'OPERATIONAL') {
+    if (
+      campaignState === null ||
+      publicView === null ||
+      previewDraft === null ||
+      !isInteractivePlayPhase
+    ) {
       return null;
     }
     const { targetCoord, attackerIds } = previewDraft;
     const targetTile = getHex(publicView.hexes, targetCoord.col, targetCoord.row);
     if (targetTile === undefined) return null;
 
-    const validIds = attackerIds.filter(
-      (id) => !pendingAttackerIds.has(id),
-    );
+    const validIds = attackerIds.filter((id) => !pendingAttackerIds.has(id));
     if (validIds.length === 0) return null;
 
     const validation = validateAttackOrder(campaignState, validIds, targetCoord);
@@ -436,7 +693,6 @@ export function App() {
 
     const preview = previewCombatOdds(campaignState, validIds, targetCoord);
 
-    // Discover other adjacent Allied divisions eligible to join a converging attack
     const primaryId = validIds[0];
     const eligibleExtraAttackerIds: string[] = [];
     for (const corps of publicView.corps) {
@@ -469,54 +725,292 @@ export function App() {
       preview,
       modifierTags,
     };
-  }, [campaignState, pendingAttackerIds, previewDraft, publicView.corps, publicView.hexes, publicView.phase]);
+  }, [
+    campaignState,
+    isInteractivePlayPhase,
+    pendingAttackerIds,
+    previewDraft,
+    publicView,
+  ]);
 
-  // Helper to dispatch an Operational order with 1-slot Undo snapshot
+  // -------------------------------------------------------------------------
+  // Unified Deterministic Engine Order Dispatcher (with Auto-Save & Undo)
+  // -------------------------------------------------------------------------
+  const dispatchEngineOrder = useCallback(
+    (
+      order: OrderPacket,
+      options?: { readonly captureUndo?: boolean; readonly successNotice?: string },
+    ): { readonly ok: boolean; readonly error?: string } => {
+      if (campaignState === null) {
+        return { ok: false, error: 'No active campaign loaded.' };
+      }
+
+      let workingState = campaignState;
+      let workingHistory = orderHistory;
+
+      // Auto-advance BRIEFING -> COMMAND_LOGISTICS if clear and order is not REPLY_DISPATCH
+      if (
+        workingState.phase === 'BRIEFING' &&
+        order.type !== 'REPLY_DISPATCH' &&
+        !hasUnresolvedCurrentDispatch(workingState)
+      ) {
+        const progressed = advancePastBriefingIfClear(workingState, workingHistory);
+        workingState = progressed.state;
+        workingHistory = progressed.orderHistory;
+      }
+
+      // Auto-advance COMMAND_LOGISTICS -> OPERATIONAL when player executes an Operational order
+      if (
+        workingState.phase === 'COMMAND_LOGISTICS' &&
+        OPERATIONAL_ONLY_ORDER_TYPES.has(order.type)
+      ) {
+        const progressed = advanceToOperationalIfClear(workingState, workingHistory);
+        workingState = progressed.state;
+        workingHistory = progressed.orderHistory;
+      }
+
+      const res = applyOrder(workingState, order);
+      if (!res.ok) {
+        return { ok: false, error: res.error ?? 'Order rejected by SHAEF rules.' };
+      }
+
+      let finalState = res.state;
+      let finalHistory: readonly OrderPacket[] = [...workingHistory, order];
+
+      // After answering a BRIEFING cable, advance cleanly to COMMAND_LOGISTICS if no cable remains
+      if (order.type === 'REPLY_DISPATCH') {
+        const afterReply = advancePastBriefingIfClear(finalState, finalHistory);
+        finalState = afterReply.state;
+        finalHistory = afterReply.orderHistory;
+      }
+
+      if (options?.captureUndo === true) {
+        setUndoSnapshot({ state: campaignState, orderHistory });
+      } else if (order.type === 'REPLY_DISPATCH' || order.type === 'END_TURN') {
+        setUndoSnapshot(null);
+      }
+
+      setCampaignState(finalState);
+      setOrderHistory(finalHistory);
+      saveCampaignToStorage(finalState, finalHistory);
+
+      if (finalState.outcome.status !== 'in_progress') {
+        setStatusNotice(finalState.outcome.reason);
+      } else if (options?.successNotice !== undefined) {
+        setStatusNotice(options.successNotice);
+      }
+
+      return { ok: true };
+    },
+    [campaignState, orderHistory],
+  );
+
+  // Operational order helper (captures 1-slot Undo + surfaces errors in top status strip)
   const dispatchOperationalOrder = useCallback(
     (order: OrderPacket, successText?: string): boolean => {
-      const res = applyOrder(campaignState, order);
+      const res = dispatchEngineOrder(order, {
+        captureUndo: true,
+        ...(successText !== undefined ? { successNotice: successText } : {}),
+      });
       if (!res.ok) {
         setStatusNotice(res.error ?? 'Order rejected by SHAEF rules.');
         return false;
       }
-      setUndoSnapshot(campaignState);
-      setCampaignState(res.state);
-      if (successText !== undefined) {
-        setStatusNotice(successText);
-      }
       return true;
     },
-    [campaignState],
+    [dispatchEngineOrder],
   );
 
-  // Handlers
-  const handleSelectDivision = useCallback((divisionId: string) => {
-    setPreviewDraft(null);
-    setPickingStandingOrderCorpsId(null);
-    setStatusNotice(null);
-    const parent = publicView.corps.find((c) => c.divisions.some((d) => d.id === divisionId));
-    setSelection({ divisionId, corpsId: parent?.id ?? null });
-  }, [publicView.corps]);
+  // Drawer order helper (returns { ok, error } directly for drawer banners)
+  const handleDrawerDispatchOrder = useCallback(
+    (order: OrderPacket): { readonly ok: boolean; readonly error?: string } => {
+      return dispatchEngineOrder(order, {
+        captureUndo: OPERATIONAL_ONLY_ORDER_TYPES.has(order.type),
+      });
+    },
+    [dispatchEngineOrder],
+  );
 
-  const handleSelectCorps = useCallback((corpsId: string) => {
-    setPreviewDraft(null);
-    setPickingStandingOrderCorpsId(null);
-    setStatusNotice(null);
-    setSelection({ divisionId: null, corpsId });
-  }, []);
+  const handleReplyDispatch = useCallback(
+    (instanceId: string, optionId: string): { readonly ok: boolean; readonly error?: string } => {
+      return dispatchEngineOrder(
+        {
+          type: 'REPLY_DISPATCH',
+          side: 'allies',
+          instanceId,
+          optionId,
+        },
+        { successNotice: 'SHAEF cable reply transmitted.' },
+      );
+    },
+    [dispatchEngineOrder],
+  );
+
+  // -------------------------------------------------------------------------
+  // Map & Drawer Selection / Pick Mode Handlers
+  // -------------------------------------------------------------------------
+  const handleSelectDivision = useCallback(
+    (divisionId: string) => {
+      if (publicView === null) return;
+      clearInteractiveModes();
+      setStatusNotice(null);
+      const parent = publicView.corps.find((c) => c.divisions.some((d) => d.id === divisionId));
+      setSelection({ divisionId, corpsId: parent?.id ?? null });
+      if (inspectedCorpsId !== null && parent !== undefined && parent.id !== inspectedCorpsId) {
+        setInspectedCorpsId(null);
+      }
+    },
+    [clearInteractiveModes, inspectedCorpsId, publicView],
+  );
+
+  const handleSelectCorps = useCallback(
+    (corpsId: string) => {
+      clearInteractiveModes();
+      setStatusNotice(null);
+      setSelection({ divisionId: null, corpsId });
+      if (inspectedCorpsId !== null && inspectedCorpsId !== corpsId) {
+        setInspectedCorpsId(corpsId);
+      }
+    },
+    [clearInteractiveModes, inspectedCorpsId],
+  );
 
   const handleClearSelection = useCallback(() => {
     setSelection({ divisionId: null, corpsId: null });
-    setPreviewDraft(null);
-    setPickingStandingOrderCorpsId(null);
-  }, []);
+    setInspectedCorpsId(null);
+    clearInteractiveModes();
+  }, [clearInteractiveModes]);
+
+  const handleFocusDivisionFromDrawer = useCallback(
+    (divisionId: string) => {
+      if (publicView === null) return;
+      for (const corps of publicView.corps) {
+        const div = corps.divisions.find((d) => d.id === divisionId && isActiveDivision(d));
+        if (div !== undefined) {
+          setInspectedCorpsId(null);
+          clearInteractiveModes();
+          setSelection({ divisionId: div.id, corpsId: corps.id });
+          setFocusTarget({
+            col: div.col,
+            row: div.row,
+            zoom: 1.65,
+            forceDivisionsLens: true,
+            nonce: nextFocusNonce(),
+          });
+          return;
+        }
+      }
+    },
+    [clearInteractiveModes, nextFocusNonce, publicView],
+  );
+
+  const handleStartStandingOrderPick = useCallback(
+    (corpsId: string) => {
+      setInspectedCorpsId(null);
+      setActiveModal('none');
+      setPreviewDraft(null);
+      setPickingAirborneDrop(null);
+      setPickingStrategicAir(null);
+      setPickingStandingOrderCorpsId(corpsId);
+    },
+    [],
+  );
+
+  const handleStartAirborneDropPick = useCallback(
+    (divisionId: string, corpsId: string) => {
+      setInspectedCorpsId(null);
+      setActiveModal('none');
+      setPreviewDraft(null);
+      setPickingStandingOrderCorpsId(null);
+      setPickingStrategicAir(null);
+      setPickingAirborneDrop({ divisionId, corpsId });
+      if (publicView !== null) {
+        for (const c of publicView.corps) {
+          const div = c.divisions.find((d) => d.id === divisionId && isActiveDivision(d));
+          if (div !== undefined) {
+            setFocusTarget({
+              col: div.col,
+              row: div.row,
+              zoom: 1.35,
+              nonce: nextFocusNonce(),
+            });
+            break;
+          }
+        }
+      }
+    },
+    [nextFocusNonce, publicView],
+  );
+
+  const handleStartStrategicAirPick = useCallback(
+    (missionType: StrategicAirMissionType, wings: 1 | 2) => {
+      setActiveModal('none');
+      setInspectedCorpsId(null);
+      setPreviewDraft(null);
+      setPickingStandingOrderCorpsId(null);
+      setPickingAirborneDrop(null);
+      setPickingStrategicAir({ missionType, wings });
+    },
+    [],
+  );
 
   const handleHexTap = useCallback(
     (coord: HexCoord) => {
+      if (campaignState === null || publicView === null) return;
       const tile = getHex(publicView.hexes, coord.col, coord.row);
       if (tile === undefined) return;
 
-      // 1. Standing Corps Order hex-pick mode
+      // 1. Airborne Drop hex-pick mode
+      if (pickingAirborneDrop !== null) {
+        const ok = dispatchOperationalOrder(
+          {
+            type: 'AIRBORNE_DROP',
+            side: 'allies',
+            divisionId: pickingAirborneDrop.divisionId,
+            targetCol: coord.col,
+            targetRow: coord.row,
+          },
+          `Airborne Drop executed onto (${String(coord.col)},${String(coord.row)})${tile.cityName !== undefined ? ` ${tile.cityName}` : ''}.`,
+        );
+        if (ok) {
+          setSelection({
+            divisionId: pickingAirborneDrop.divisionId,
+            corpsId: pickingAirborneDrop.corpsId,
+          });
+          setPickingAirborneDrop(null);
+        }
+        return;
+      }
+
+      // 2. Strategic Air Mission hex-pick mode
+      if (pickingStrategicAir !== null) {
+        if (!isPassableTerrain(tile.terrain)) {
+          setStatusNotice('Select a passable land hex for the Strategic Air Mission.');
+          return;
+        }
+        const res = dispatchEngineOrder(
+          {
+            type: 'ASSIGN_STRATEGIC_AIR_MISSION',
+            side: 'allies',
+            missionType: pickingStrategicAir.missionType,
+            targetCol: coord.col,
+            targetRow: coord.row,
+            wings: pickingStrategicAir.wings,
+          },
+          {
+            successNotice: `${pickingStrategicAir.missionType.replace(/_/g, ' ').toUpperCase()} (${String(pickingStrategicAir.wings)}W) assigned to (${String(coord.col)},${String(coord.row)}).`,
+          },
+        );
+        if (res.ok) {
+          setPickingStrategicAir(null);
+        } else {
+          setPickingStrategicAir(null);
+          setStatusNotice(res.error ?? 'Strategic Air Mission rejected.');
+        }
+        return;
+      }
+
+      // 3. Standing Corps Order hex-pick mode
       if (pickingStandingOrderCorpsId !== null) {
         if (!isPassableTerrain(tile.terrain)) {
           setStatusNotice('Select a passable land hex for Corps advance.');
@@ -540,7 +1034,7 @@ export function App() {
 
       const key = hexKey(coord.col, coord.row);
 
-      // 2. Attackable adjacent enemy hex -> open Odds Preview Strip
+      // 4. Attackable adjacent enemy hex -> open Odds Preview Strip
       if (
         selectedDivisionEntry !== null &&
         selectedDivisionEntry.division.side === 'allies' &&
@@ -554,7 +1048,7 @@ export function App() {
         return;
       }
 
-      // 3. Reachable movement hex -> execute MOVE_DIVISION or MOVE_CORPS_HQ
+      // 5. Reachable movement hex -> execute MOVE_DIVISION or MOVE_CORPS_HQ
       if (reachableHexes.has(key)) {
         if (selectedDivisionEntry !== null && selectedDivisionEntry.division.side === 'allies') {
           setPreviewDraft(null);
@@ -589,11 +1083,10 @@ export function App() {
         }
       }
 
-      // 4. Otherwise select unit on tapped hex (friendly first, then revealed enemy)
+      // 6. Select unit on tapped hex (friendly first, then revealed enemy)
       const alliedDivs = getActiveDivisionsAt(campaignState, coord, 'allies');
       const alliedHqs = getCorpsHQsAt(campaignState, coord, 'allies');
       if (alliedDivs.length > 0) {
-        // Cycle through stacked friendly divisions if already selected on same hex
         const curIdx = alliedDivs.findIndex((d) => d.id === selection.divisionId);
         const nextDiv = alliedDivs[(curIdx + 1) % alliedDivs.length];
         if (nextDiv !== undefined) {
@@ -613,7 +1106,9 @@ export function App() {
         handleSelectDivision(axisDivs[0].id);
         return;
       }
-      const axisHqs = getCorpsHQsAt(campaignState, coord, 'axis').filter((c) => c.revealedToPlayer);
+      const axisHqs = getCorpsHQsAt(campaignState, coord, 'axis').filter(
+        (c) => c.revealedToPlayer,
+      );
       if (axisHqs[0] !== undefined) {
         handleSelectCorps(axisHqs[0].id);
         return;
@@ -625,13 +1120,15 @@ export function App() {
     [
       attackableHexKeys,
       campaignState,
+      dispatchEngineOrder,
       dispatchOperationalOrder,
       handleClearSelection,
       handleSelectCorps,
       handleSelectDivision,
+      pickingAirborneDrop,
       pickingStandingOrderCorpsId,
-      publicView.corps,
-      publicView.hexes,
+      pickingStrategicAir,
+      publicView,
       reachableHexes,
       selectedCorps,
       selectedDivisionEntry,
@@ -676,12 +1173,13 @@ export function App() {
 
   const handleUndo = useCallback(() => {
     if (undoSnapshot === null) return;
-    setCampaignState(undoSnapshot);
+    setCampaignState(undoSnapshot.state);
+    setOrderHistory(undoSnapshot.orderHistory);
+    saveCampaignToStorage(undoSnapshot.state, undoSnapshot.orderHistory);
     setUndoSnapshot(null);
-    setPreviewDraft(null);
-    setPickingStandingOrderCorpsId(null);
+    clearInteractiveModes();
     setStatusNotice('Last operational order undone.');
-  }, [undoSnapshot]);
+  }, [clearInteractiveModes, undoSnapshot]);
 
   const handleSetPosture = useCallback(
     (corpsId: string, posture: PostureType) => {
@@ -701,8 +1199,7 @@ export function App() {
   const handleSetStandingOrder = useCallback(
     (corpsId: string, standingOrder: StandingOrderType) => {
       if (standingOrder === 'advance_to_hex') {
-        setPickingStandingOrderCorpsId(corpsId);
-        setPreviewDraft(null);
+        handleStartStandingOrderPick(corpsId);
         return;
       }
       setPickingStandingOrderCorpsId(null);
@@ -718,80 +1215,59 @@ export function App() {
           : `Standing Corps Order set to ${standingOrder.replace('_', ' ').toUpperCase()}.`,
       );
     },
-    [dispatchOperationalOrder],
-  );
-
-  const handleReplyDispatch = useCallback(
-    (instanceId: string, optionId: string) => {
-      const res = applyOrder(campaignState, {
-        type: 'REPLY_DISPATCH',
-        side: 'allies',
-        instanceId,
-        optionId,
-      });
-      if (!res.ok) {
-        setStatusNotice(res.error ?? 'Unable to transmit cable reply.');
-        return;
-      }
-      const advanced = advanceToOperationalIfClear(res.state);
-      setCampaignState(advanced);
-      setUndoSnapshot(null);
-      setStatusNotice('SHAEF cable reply transmitted.');
-    },
-    [campaignState],
+    [dispatchOperationalOrder, handleStartStandingOrderPick],
   );
 
   const handleEndTurn = useCallback(() => {
+    if (campaignState === null || publicView === null) return;
     if (publicView.outcome.status !== 'in_progress') {
       setActiveModal('theater_summary');
       return;
     }
     if (unresolvedDispatch !== null) {
+      setInspectedCorpsId(null);
       setActiveModal('sitrep');
       setStatusNotice('Answer pending SHAEF dispatch in SITREP before ending turn.');
       return;
     }
 
-    const readyState = advanceToOperationalIfClear(campaignState);
-    const result = endTurn(readyState);
-    const nextTurnState = advanceToOperationalIfClear(result.state);
+    const ready = advanceToOperationalIfClear(campaignState, orderHistory);
+    const result = endTurn(ready.state);
+    const afterEndHistory: readonly OrderPacket[] = [
+      ...ready.orderHistory,
+      { type: 'END_TURN', side: 'allies' },
+    ];
+    const nextTurn = advancePastBriefingIfClear(result.state, afterEndHistory);
 
-    setCampaignState(nextTurnState);
+    setCampaignState(nextTurn.state);
+    setOrderHistory(nextTurn.orderHistory);
+    saveCampaignToStorage(nextTurn.state, nextTurn.orderHistory);
     setUndoSnapshot(null);
-    setPreviewDraft(null);
-    setPickingStandingOrderCorpsId(null);
+    clearInteractiveModes();
     setSelection({ divisionId: null, corpsId: null });
+    setInspectedCorpsId(null);
     setHasUnreadSitrep(true);
 
-    if (nextTurnState.outcome.status !== 'in_progress') {
+    if (nextTurn.state.outcome.status !== 'in_progress') {
       setActiveModal('theater_summary');
-      setStatusNotice(nextTurnState.outcome.reason);
-    } else if (hasUnresolvedCurrentDispatch(nextTurnState)) {
+      setStatusNotice(nextTurn.state.outcome.reason);
+    } else if (hasUnresolvedCurrentDispatch(nextTurn.state)) {
       setActiveModal('sitrep');
-      setStatusNotice(`Turn ${String(nextTurnState.turn)}: Priority SHAEF cable received.`);
+      setStatusNotice(`Turn ${String(nextTurn.state.turn)}: Priority SHAEF cable received.`);
     } else {
       setStatusNotice(
-        `Turn ${String(nextTurnState.turn)} (${formatDisplayDate(nextTurnState.dateISO)}) • Weather: ${formatWeatherShort(nextTurnState.weather)}.`,
+        `Turn ${String(nextTurn.state.turn)} (${formatDisplayDate(nextTurn.state.dateISO)}) • Weather: ${formatWeatherShort(nextTurn.state.weather)}.`,
       );
     }
-  }, [campaignState, publicView.outcome.status, unresolvedDispatch]);
+  }, [campaignState, clearInteractiveModes, orderHistory, publicView, unresolvedDispatch]);
 
-  const handleResetCampaign = useCallback(() => {
-    const fresh = createInitialNormandyCampaign();
-    setCampaignState(fresh);
-    setUndoSnapshot(null);
-    setSelection({ divisionId: null, corpsId: null });
-    setPreviewDraft(null);
-    setPickingStandingOrderCorpsId(null);
-    setActiveModal('none');
-    setHasUnreadSitrep(false);
-    setStatusNotice('Historical Normandy campaign restarted.');
-    setFocusRequest({ coord: NORMANDY_CENTER, zoom: 1.35, seq: Date.now() });
-  }, []);
-
-  // Co-located Allied units on the selected division's hex (for 1-tap stack switching)
+  // Co-located Allied units on the selected division's hex (1-tap stack switcher)
   const colocatedAlliedUnits = useMemo(() => {
-    if (selectedDivisionEntry === null || selectedDivisionEntry.division.side !== 'allies') {
+    if (
+      campaignState === null ||
+      selectedDivisionEntry === null ||
+      selectedDivisionEntry.division.side !== 'allies'
+    ) {
       return { divs: [] as Division[], hqs: [] as Corps[] };
     }
     const coord: HexCoord = {
@@ -804,42 +1280,30 @@ export function App() {
     };
   }, [campaignState, selectedDivisionEntry]);
 
-  // Derived VP cities & Ports for summary sheets
-  const vpCities = useMemo(
-    () =>
-      publicView.hexes
-        .filter((h) => h.vpValue > 0)
-        .sort((a, b) => b.vpValue - a.vpValue || (a.cityName ?? '').localeCompare(b.cityName ?? '')),
-    [publicView.hexes],
-  );
+  // Derived 9 VP cities for Theater Summary modal
+  const vpCities = useMemo(() => {
+    if (publicView === null) return [];
+    return publicView.hexes
+      .filter((h) => h.vpValue > 0)
+      .sort((a, b) => b.vpValue - a.vpValue || (a.cityName ?? '').localeCompare(b.cityName ?? ''));
+  }, [publicView]);
 
-  const portHexes = useMemo(
-    () =>
-      publicView.hexes
-        .filter((h) => h.portCapacity > 0)
-        .sort((a, b) => Number(b.portActive) - Number(a.portActive) || b.portCapacity - a.portCapacity),
-    [publicView.hexes],
-  );
-
-  const antwerpTile = useMemo(
-    () => getHex(publicView.hexes, ANTWERP_HEX.col, ANTWERP_HEX.row),
-    [publicView.hexes],
-  );
-
-  const attachedCasWings = useMemo(
-    () =>
-      publicView.corps
-        .filter((c) => c.side === 'allies')
-        .reduce((sum, c) => sum + c.attachedAirWings, 0),
-    [publicView.corps],
-  );
-
-  const strategicMissionWings = useMemo(
-    () => publicView.activeAirMissions.reduce((sum, m) => sum + m.wingsCommitted, 0),
-    [publicView.activeAirMissions],
-  );
+  // -------------------------------------------------------------------------
+  // Screen 1: Turn 0 Setup Wizard (fresh session / New Campaign)
+  // -------------------------------------------------------------------------
+  if (screen === 'wizard' || campaignState === null || publicView === null) {
+    return (
+      <TurnZeroWizard
+        savedSummary={savedSummary}
+        onLaunchCampaign={handleLaunchCampaign}
+        onContinueSaved={handleContinueSaved}
+        onImportSaveJson={handleImportSaveJson}
+      />
+    );
+  }
 
   const sitrepBadgeActive = hasUnreadSitrep || unresolvedDispatch !== null;
+  const initialCenterHex = getCampaignFocusCenter(campaignState);
 
   return (
     <div className="h-dvh w-full bg-[var(--bg-map-land)] flex justify-center overflow-hidden">
@@ -848,11 +1312,14 @@ export function App() {
         <header className="h-[52px] shrink-0 border-b-[1.5px] border-[var(--ink-primary)] bg-[var(--bg-paper)]">
           <button
             type="button"
-            onClick={() => setActiveModal('theater_summary')}
-            aria-label="Open Theater VP and Command Summary"
+            onClick={() => {
+              setInspectedCorpsId(null);
+              setActiveModal('theater_summary');
+            }}
+            aria-label="Open Theater VP and Command Climate Summary"
             className="w-full h-full min-h-[44px] px-1.5 min-[360px]:px-2 flex items-center justify-between gap-1 text-left cursor-pointer hover:bg-[var(--bg-card)] transition-colors"
           >
-            {/* Left: 5-Star Ring + Turn & Date + Weather */}
+            {/* Left: 5-Star Ring + Turn & Date + Weather & Phase */}
             <div className="flex items-center gap-1.5 min-w-0">
               <FiveStarRing className="w-6 h-6 min-[360px]:w-7 min-[360px]:h-7 shrink-0" />
               <div className="min-w-0 leading-tight">
@@ -870,7 +1337,7 @@ export function App() {
                     {formatWeatherShort(publicView.weather)}
                   </span>
                   <span>•</span>
-                  <span>{publicView.phase === 'OPERATIONAL' ? 'OPS' : publicView.phase}</span>
+                  <span>{formatPhaseShort(publicView.phase)}</span>
                 </div>
               </div>
             </div>
@@ -901,7 +1368,7 @@ export function App() {
           </button>
         </header>
 
-        {/* Subtle Status Strip (when operational notice exists) */}
+        {/* Dismissible Operational / Resume Status Strip */}
         {statusNotice !== null && (
           <div
             className="shrink-0 min-h-[44px] pl-2.5 pr-1 bg-[var(--bg-card)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-2"
@@ -925,21 +1392,23 @@ export function App() {
           </div>
         )}
 
-        {/* 2. Flexible Middle Interactive Hex Map Viewport */}
+        {/* 2. Flexible Middle Interactive 30x38 Hex Map Viewport */}
         <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
           <MapViewport
             publicView={publicView}
             selectedDivisionId={selection.divisionId}
             selectedCorpsId={selection.corpsId}
             pickingStandingOrderCorpsId={pickingStandingOrderCorpsId}
+            pickingAirborneDrop={pickingAirborneDrop}
+            pickingStrategicAir={pickingStrategicAir}
             reachableHexes={reachableHexes}
             attackableHexKeys={attackableHexKeys}
             supplyDistances={supplyDistances}
             supplyTraceRange={supplyTraceRange}
             scheldtCleared={scheldtCleared}
             attackPreview={attackPreview}
-            initialCenterHex={NORMANDY_CENTER}
-            focusRequest={focusRequest}
+            initialCenterHex={initialCenterHex}
+            focusTarget={focusTarget}
             onSelectDivision={handleSelectDivision}
             onSelectCorps={handleSelectCorps}
             onClearSelection={handleClearSelection}
@@ -948,11 +1417,27 @@ export function App() {
             onConfirmAttack={handleConfirmAttack}
             onCancelAttackPreview={() => setPreviewDraft(null)}
             onCancelStandingOrderPick={() => setPickingStandingOrderCorpsId(null)}
+            onCancelAirborneDropPick={() => setPickingAirborneDrop(null)}
+            onCancelStrategicAirPick={() => setPickingStrategicAir(null)}
           />
         </main>
 
-        {/* 3. Compact Dual-Speed Selection / Action Bar */}
-        {selectedDivisionEntry !== null && (
+        {/* 3A. Full Tabbed Corps / Division Inspector Drawer (Option C UNITS / POSTURE / AIR) */}
+        {inspectedCorpsId !== null && (
+          <CorpsDrawer
+            view={publicView}
+            corpsId={inspectedCorpsId}
+            selectedDivisionId={selection.divisionId}
+            onClose={() => setInspectedCorpsId(null)}
+            onFocusDivision={handleFocusDivisionFromDrawer}
+            onDispatchOrder={handleDrawerDispatchOrder}
+            onStartStandingOrderPick={handleStartStandingOrderPick}
+            onStartAirborneDropPick={handleStartAirborneDropPick}
+          />
+        )}
+
+        {/* 3B. Compact Quick Division Action Bar (when CorpsDrawer is closed) */}
+        {inspectedCorpsId === null && selectedDivisionEntry !== null && (
           <section
             aria-label="Selected division command bar"
             className="shrink-0 max-h-[42dvh] overflow-y-auto bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-2 flex flex-col gap-1.5"
@@ -1012,7 +1497,7 @@ export function App() {
                         >
                           <span className="whitespace-nowrap">
                             STR {division.strength}% | EFF {effPct}% |{' '}
-                            {isAllied || staffMods.revealEnemySupply
+                            {isAllied || staffMods?.revealEnemySupply === true
                               ? `SUP ${formatSupplyShort(division.supplyStatus)}`
                               : 'SUP EST'}
                           </span>
@@ -1024,15 +1509,26 @@ export function App() {
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleClearSelection}
-                      aria-label="Deselect unit"
-                      className="min-w-[44px] min-h-[44px] px-2 bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[12px] font-bold text-[var(--ink-primary)] cursor-pointer shrink-0 hover:bg-[var(--bg-map-land)]"
-                      style={{ fontFamily: 'var(--font-mono)' }}
-                    >
-                      ×
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setInspectedCorpsId(corps.id)}
+                        aria-label={isAllied ? 'Inspect parent Corps drawer' : 'Inspect Axis Corps G-2 dossier'}
+                        className="min-w-[44px] min-h-[44px] px-2 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase cursor-pointer hover:brightness-110 shrink-0"
+                        style={{ fontFamily: 'var(--font-mono)' }}
+                      >
+                        {isAllied ? 'CORPS' : 'INTEL'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearSelection}
+                        aria-label="Deselect unit"
+                        className="min-w-[44px] min-h-[44px] px-2 bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[12px] font-bold text-[var(--ink-primary)] cursor-pointer shrink-0 hover:bg-[var(--bg-map-land)]"
+                        style={{ fontFamily: 'var(--font-mono)' }}
+                      >
+                        ×
+                      </button>
+                    </div>
                   </div>
 
                   {/* Stack Switcher Row when multiple Allied units share this hex */}
@@ -1078,7 +1574,7 @@ export function App() {
                       </div>
                     )}
 
-                  {/* Division Controls Row */}
+                  {/* Division Quick Controls Row */}
                   {isAllied && (
                     <div className="flex items-center justify-between gap-1.5">
                       <span
@@ -1129,178 +1625,187 @@ export function App() {
           </section>
         )}
 
-        {/* Selected Corps HQ Dual-Speed Action Bar */}
-        {selectedDivisionEntry === null && selectedCorps !== null && (
-          <section
-            aria-label="Selected corps headquarters command bar"
-            className="shrink-0 max-h-[42dvh] overflow-y-auto bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-2 flex flex-col gap-1.5"
-          >
-            {/* Corps Header */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <UnitInsignia
-                  insigniaId={selectedCorps.insigniaId}
-                  size={30}
-                  className="shrink-0"
-                />
-                <div className="min-w-0">
-                  <div
-                    className="text-[13px] font-bold uppercase tracking-[0.03em] text-[var(--ink-primary)] truncate"
-                    style={{ fontFamily: 'var(--font-display)' }}
-                  >
-                    {selectedCorps.name} • {selectedCorps.commanderName.split('/')[0]?.trim()}
-                  </div>
-                  <div
-                    className="text-[9.5px] font-semibold text-[var(--ink-secondary)] uppercase truncate"
-                    style={{ fontFamily: 'var(--font-mono)' }}
-                  >
-                    {selectedCorps.side === 'allies'
-                      ? `HQ (${selectedCorps.col},${selectedCorps.row}) • 3-HEX TETHER • TAP BLUE HEX TO MOVE HQ`
-                      : `OB WEST HQ (${selectedCorps.col},${selectedCorps.row}) • G-2 CONTACT`}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {undoSnapshot !== null && selectedCorps.side === 'allies' && (
-                  <button
-                    type="button"
-                    onClick={handleUndo}
-                    className="min-w-[44px] min-h-[44px] px-2 bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10px] font-bold uppercase text-[var(--accent-crimson)] cursor-pointer"
-                    style={{ fontFamily: 'var(--font-mono)' }}
-                  >
-                    UNDO
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleClearSelection}
-                  aria-label="Deselect corps"
-                  className="min-w-[44px] min-h-[44px] px-2 bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[12px] font-bold text-[var(--ink-primary)] cursor-pointer"
-                  style={{ fontFamily: 'var(--font-mono)' }}
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-
-            {selectedCorps.side === 'allies' && (
-              <>
-                {/* Posture Selector Row (4 equal >= 44px cells) */}
-                <div className="grid grid-cols-4 gap-1">
-                  {(['assault', 'standard', 'hold', 'refit'] as const).map((posture) => {
-                    const active = selectedCorps.posture === posture;
-                    return (
-                      <button
-                        key={posture}
-                        type="button"
-                        onClick={() => handleSetPosture(selectedCorps.id, posture)}
-                        aria-pressed={active}
-                        className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-[var(--accent-crimson)] text-[#FAF7F0]'
-                            : 'bg-[var(--bg-paper)] text-[var(--ink-primary)] hover:bg-[var(--bg-map-land)]'
-                        }`}
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        {posture}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Standing Corps Order Row (Dual-Speed Controls) */}
-                <div className="grid grid-cols-4 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleSetStandingOrder(selectedCorps.id, 'advance_to_hex')}
-                    aria-pressed={
-                      selectedCorps.standingOrder === 'advance_to_hex' ||
-                      pickingStandingOrderCorpsId === selectedCorps.id
-                    }
-                    className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
-                      selectedCorps.standingOrder === 'advance_to_hex' ||
-                      pickingStandingOrderCorpsId === selectedCorps.id
-                        ? 'bg-[var(--accent-navy)] text-[#FAF7F0]'
-                        : 'bg-[var(--bg-paper)] text-[var(--ink-primary)]'
-                    }`}
-                    style={{ fontFamily: 'var(--font-mono)' }}
-                  >
-                    {selectedCorps.standingOrder === 'advance_to_hex' &&
-                    selectedCorps.standingOrderTarget !== undefined
-                      ? `ADV (${selectedCorps.standingOrderTarget.col},${selectedCorps.standingOrderTarget.row})`
-                      : 'ADV → HEX'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSetStandingOrder(selectedCorps.id, 'hold_sector')}
-                    aria-pressed={selectedCorps.standingOrder === 'hold_sector'}
-                    className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
-                      selectedCorps.standingOrder === 'hold_sector'
-                        ? 'bg-[var(--accent-navy)] text-[#FAF7F0]'
-                        : 'bg-[var(--bg-paper)] text-[var(--ink-primary)]'
-                    }`}
-                    style={{ fontFamily: 'var(--font-mono)' }}
-                  >
-                    HOLD SECT
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSetStandingOrder(selectedCorps.id, 'refit')}
-                    aria-pressed={selectedCorps.standingOrder === 'refit'}
-                    className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
-                      selectedCorps.standingOrder === 'refit'
-                        ? 'bg-[var(--accent-navy)] text-[#FAF7F0]'
-                        : 'bg-[var(--bg-paper)] text-[var(--ink-primary)]'
-                    }`}
-                    style={{ fontFamily: 'var(--font-mono)' }}
-                  >
-                    REFIT
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSetStandingOrder(selectedCorps.id, 'manual')}
-                    aria-pressed={selectedCorps.standingOrder === 'manual'}
-                    className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
-                      selectedCorps.standingOrder === 'manual'
-                        ? 'bg-[var(--bg-map-land)] text-[var(--ink-primary)]'
-                        : 'bg-[var(--bg-paper)] text-[var(--ink-secondary)]'
-                    }`}
-                    style={{ fontFamily: 'var(--font-mono)' }}
-                  >
-                    CLEAR
-                  </button>
-                </div>
-
-                {/* Attached Division Switcher Chips (single horizontal row on compact viewports) */}
-                <div className="flex flex-nowrap overflow-x-auto gap-1">
-                  {selectedCorps.divisions.filter(isActiveDivision).map((div) => (
-                    <button
-                      key={div.id}
-                      type="button"
-                      onClick={() => {
-                        handleSelectDivision(div.id);
-                        setFocusRequest({
-                          coord: { col: div.col, row: div.row },
-                          zoom: 1.55,
-                          seq: Date.now(),
-                        });
-                      }}
-                      className="shrink-0 min-h-[44px] min-w-[44px] px-2 bg-[var(--bg-paper)] border border-[var(--ink-primary)] rounded-[2px] flex items-center gap-1 text-[9.5px] font-semibold text-[var(--ink-primary)] cursor-pointer hover:bg-[var(--bg-map-land)] whitespace-nowrap"
+        {/* 3C. Compact Selected Corps HQ Dual-Speed Bar (with 1-tap INSPECT CORPS drawer CTA) */}
+        {inspectedCorpsId === null &&
+          selectedDivisionEntry === null &&
+          selectedCorps !== null && (
+            <section
+              aria-label="Selected corps headquarters command bar"
+              className="shrink-0 max-h-[42dvh] overflow-y-auto bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-2 flex flex-col gap-1.5"
+            >
+              {/* Corps Header */}
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <UnitInsignia
+                    insigniaId={selectedCorps.insigniaId}
+                    size={30}
+                    className="shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="text-[13px] font-bold uppercase tracking-[0.03em] text-[var(--ink-primary)] truncate"
+                      style={{ fontFamily: 'var(--font-display)' }}
+                    >
+                      {selectedCorps.name} • {selectedCorps.commanderName.split('/')[0]?.trim()}
+                    </div>
+                    <div
+                      className="text-[9.5px] font-semibold text-[var(--ink-secondary)] uppercase truncate"
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
-                      <UnitInsignia insigniaId={div.insigniaId} size={16} />
-                      <span>{formatShortDivChip(div.name)}</span>
-                      <span className="text-[var(--ink-secondary)]">{div.strength}%</span>
-                    </button>
-                  ))}
+                      {selectedCorps.side === 'allies'
+                        ? `HQ (${selectedCorps.col},${selectedCorps.row}) • 3-HEX TETHER • TAP BLUE HEX TO MOVE`
+                        : `OB WEST HQ (${selectedCorps.col},${selectedCorps.row}) • G-2 CONTACT`}
+                    </div>
+                  </div>
                 </div>
-              </>
-            )}
-          </section>
-        )}
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setInspectedCorpsId(selectedCorps.id)}
+                    aria-label={
+                      selectedCorps.side === 'allies'
+                        ? `Inspect ${selectedCorps.name} drawer`
+                        : `Inspect ${selectedCorps.name} G-2 intelligence card`
+                    }
+                    className="min-w-[44px] min-h-[44px] px-2 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase cursor-pointer hover:brightness-110"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  >
+                    {selectedCorps.side === 'allies' ? 'CORPS' : 'G-2 INTEL'}
+                  </button>
+                  {undoSnapshot !== null && selectedCorps.side === 'allies' && (
+                    <button
+                      type="button"
+                      onClick={handleUndo}
+                      className="min-w-[44px] min-h-[44px] px-2 bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10px] font-bold uppercase text-[var(--accent-crimson)] cursor-pointer"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      UNDO
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleClearSelection}
+                    aria-label="Deselect corps"
+                    className="min-w-[44px] min-h-[44px] px-2 bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[12px] font-bold text-[var(--ink-primary)] cursor-pointer"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {selectedCorps.side === 'allies' && (
+                <>
+                  {/* Quick Posture Row */}
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['assault', 'standard', 'hold', 'refit'] as const).map((posture) => {
+                      const active = selectedCorps.posture === posture;
+                      return (
+                        <button
+                          key={posture}
+                          type="button"
+                          onClick={() => handleSetPosture(selectedCorps.id, posture)}
+                          aria-pressed={active}
+                          className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--accent-crimson)] text-[#FAF7F0]'
+                              : 'bg-[var(--bg-paper)] text-[var(--ink-primary)] hover:bg-[var(--bg-map-land)]'
+                          }`}
+                          style={{ fontFamily: 'var(--font-mono)' }}
+                        >
+                          {posture}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick Standing Order Row */}
+                  <div className="grid grid-cols-4 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleSetStandingOrder(selectedCorps.id, 'advance_to_hex')}
+                      aria-pressed={
+                        selectedCorps.standingOrder === 'advance_to_hex' ||
+                        pickingStandingOrderCorpsId === selectedCorps.id
+                      }
+                      className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
+                        selectedCorps.standingOrder === 'advance_to_hex' ||
+                        pickingStandingOrderCorpsId === selectedCorps.id
+                          ? 'bg-[var(--accent-navy)] text-[#FAF7F0]'
+                          : 'bg-[var(--bg-paper)] text-[var(--ink-primary)]'
+                      }`}
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      {selectedCorps.standingOrder === 'advance_to_hex' &&
+                      selectedCorps.standingOrderTarget !== undefined
+                        ? `ADV (${selectedCorps.standingOrderTarget.col},${selectedCorps.standingOrderTarget.row})`
+                        : 'ADV → HEX'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetStandingOrder(selectedCorps.id, 'hold_sector')}
+                      aria-pressed={selectedCorps.standingOrder === 'hold_sector'}
+                      className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
+                        selectedCorps.standingOrder === 'hold_sector'
+                          ? 'bg-[var(--accent-navy)] text-[#FAF7F0]'
+                          : 'bg-[var(--bg-paper)] text-[var(--ink-primary)]'
+                      }`}
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      HOLD SECT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetStandingOrder(selectedCorps.id, 'refit')}
+                      aria-pressed={selectedCorps.standingOrder === 'refit'}
+                      className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
+                        selectedCorps.standingOrder === 'refit'
+                          ? 'bg-[var(--accent-navy)] text-[#FAF7F0]'
+                          : 'bg-[var(--bg-paper)] text-[var(--ink-primary)]'
+                      }`}
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      REFIT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetStandingOrder(selectedCorps.id, 'manual')}
+                      aria-pressed={selectedCorps.standingOrder === 'manual'}
+                      className={`min-h-[44px] px-1 border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase leading-tight cursor-pointer ${
+                        selectedCorps.standingOrder === 'manual'
+                          ? 'bg-[var(--bg-map-land)] text-[var(--ink-primary)]'
+                          : 'bg-[var(--bg-paper)] text-[var(--ink-secondary)]'
+                      }`}
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      CLEAR
+                    </button>
+                  </div>
+
+                  {/* Attached Division Quick Switcher Chips */}
+                  <div className="flex flex-nowrap overflow-x-auto gap-1">
+                    {selectedCorps.divisions.filter(isActiveDivision).map((div) => (
+                      <button
+                        key={div.id}
+                        type="button"
+                        onClick={() => handleFocusDivisionFromDrawer(div.id)}
+                        className="shrink-0 min-h-[44px] min-w-[44px] px-2 bg-[var(--bg-paper)] border border-[var(--ink-primary)] rounded-[2px] flex items-center gap-1 text-[9.5px] font-semibold text-[var(--ink-primary)] cursor-pointer hover:bg-[var(--bg-map-land)] whitespace-nowrap"
+                        style={{ fontFamily: 'var(--font-mono)' }}
+                      >
+                        <UnitInsignia insigniaId={div.insigniaId} size={16} />
+                        <span>{formatShortDivChip(div.name)}</span>
+                        <span className="text-[var(--ink-secondary)]">{div.strength}%</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
 
         {/* Slim Operational Undo / Pending Attacks Bar when nothing is selected */}
-        {selectedDivisionEntry === null &&
+        {inspectedCorpsId === null &&
+          selectedDivisionEntry === null &&
           selectedCorps === null &&
           (undoSnapshot !== null || publicView.pendingAttacks.length > 0) && (
             <div className="shrink-0 bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] px-2.5 py-1 flex items-center justify-between gap-2">
@@ -1333,6 +1838,7 @@ export function App() {
           <button
             type="button"
             onClick={() => {
+              setInspectedCorpsId(null);
               setActiveModal('sitrep');
               setHasUnreadSitrep(false);
             }}
@@ -1354,9 +1860,13 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setActiveModal('staff')}
+            onClick={() => {
+              setInspectedCorpsId(null);
+              setHqInitialTab('staff');
+              setActiveModal('hq');
+            }}
             className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer transition-colors ${
-              activeModal === 'staff'
+              activeModal === 'hq' && hqInitialTab === 'staff'
                 ? 'bg-[var(--bg-card)] text-[var(--accent-crimson)]'
                 : 'bg-[var(--bg-paper)] text-[var(--ink-primary)] hover:bg-[var(--bg-card)]'
             }`}
@@ -1367,9 +1877,13 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setActiveModal('supply')}
+            onClick={() => {
+              setInspectedCorpsId(null);
+              setHqInitialTab('supply');
+              setActiveModal('hq');
+            }}
             className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer transition-colors ${
-              activeModal === 'supply'
+              activeModal === 'hq' && hqInitialTab === 'supply'
                 ? 'bg-[var(--bg-card)] text-[var(--accent-crimson)]'
                 : 'bg-[var(--bg-paper)] text-[var(--ink-primary)] hover:bg-[var(--bg-card)]'
             }`}
@@ -1393,17 +1907,46 @@ export function App() {
         </nav>
 
         {/* ------------------------------------------------------------------ */}
-        {/* Option C Editorial Overlays (Zero Numeric Trust, Zero Clutter)     */}
+        {/* Milestone 3 Option C Editorial Overlays                            */}
         {/* ------------------------------------------------------------------ */}
 
-        {activeModal !== 'none' && (
+        {/* 1. Morning SITREP & Teleprinter Dispatch Dossier Modal */}
+        {activeModal === 'sitrep' && (
+          <SitrepModal
+            view={publicView}
+            onClose={() => setActiveModal('none')}
+            onReplyDispatch={handleReplyDispatch}
+          />
+        )}
+
+        {/* 2. SHAEF HQ, Supply, Ordnance, Air, Staff & Save Drawer */}
+        {activeModal === 'hq' && (
+          <HqSupplyDrawer
+            view={publicView}
+            initialTab={hqInitialTab}
+            onClose={() => setActiveModal('none')}
+            onDispatchOrder={handleDrawerDispatchOrder}
+            onStartStrategicAirPick={handleStartStrategicAirPick}
+            onExportSaveJson={handleExportSaveJson}
+            onImportSaveJson={handleImportSaveJson}
+            onNewCampaign={handleNewCampaign}
+          />
+        )}
+
+        {/* 3. Top Masthead Theater VP & Qualitative Command Climate Modal */}
+        {activeModal === 'theater_summary' && (
           <div
             role="dialog"
             aria-modal="true"
-            className="absolute inset-0 z-50 bg-[#1F2326]/55 flex flex-col justify-end p-2"
+            aria-label="Theater VP and Command Climate Summary"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setActiveModal('none');
+              }
+            }}
+            className="absolute inset-0 z-50 bg-[#1F2326]/60 flex flex-col justify-end sm:justify-center p-2"
           >
-            <div className="bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] max-h-[84dvh] flex flex-col overflow-hidden">
-              {/* Modal Header */}
+            <div className="bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] max-h-[86dvh] w-full flex flex-col overflow-hidden">
               <div className="bg-[var(--ink-primary)] text-[#FAF7F0] px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <FiveStarRing className="w-5 h-5 shrink-0" />
@@ -1411,16 +1954,13 @@ export function App() {
                     className="text-[14px] font-bold uppercase tracking-[0.05em] truncate"
                     style={{ fontFamily: 'var(--font-display)' }}
                   >
-                    {activeModal === 'theater_summary' && 'THEATER VP & COMMAND CLIMATE'}
-                    {activeModal === 'sitrep' && `SHAEF TELETYPE SITREP • TURN ${String(publicView.turn)}`}
-                    {activeModal === 'staff' && 'SHAEF GENERAL STAFF & CLIMATE'}
-                    {activeModal === 'supply' && 'THEATER LOGISTICS, PORTS & AIR'}
+                    THEATER VP &amp; COMMAND CLIMATE
                   </h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => setActiveModal('none')}
-                  aria-label="Close overlay"
+                  aria-label="Close Theater Summary"
                   className="min-w-[44px] min-h-[44px] -mr-1.5 flex items-center justify-center text-[16px] font-bold text-[#FAF7F0] cursor-pointer hover:text-[var(--bg-map-land)]"
                   style={{ fontFamily: 'var(--font-mono)' }}
                 >
@@ -1428,419 +1968,123 @@ export function App() {
                 </button>
               </div>
 
-              {/* Modal Body */}
               <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
-                {/* 1. THEATER VP & COMMAND SUMMARY */}
-                {activeModal === 'theater_summary' && (
-                  <>
-                    <div className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2.5 flex items-center justify-between gap-2">
-                      <div>
-                        <div
-                          className="text-[10px] font-semibold uppercase text-[var(--ink-secondary)]"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          ALLIED VICTORY POINTS ({publicView.dateISO})
-                        </div>
-                        <div
-                          className="text-[22px] font-bold text-[var(--accent-navy)] leading-tight"
-                          style={{ fontFamily: 'var(--font-display)' }}
-                        >
-                          {currentVP} / 100 VP
-                        </div>
+                {/* Eisenhower Portrait + Theater VP Header */}
+                <div className="bg-[var(--bg-card)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] p-2.5 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <CommanderPortrait
+                      portraitId="eisenhower"
+                      alt="Gen. Dwight D. Eisenhower"
+                      size={44}
+                      className="shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div
+                        className="text-[9.5px] font-semibold uppercase text-[var(--ink-secondary)] truncate"
+                        style={{ fontFamily: 'var(--font-mono)' }}
+                      >
+                        SUPREME ALLIED COMMANDER • {publicView.dateISO}
                       </div>
-                      <div className="text-right">
-                        <div
-                          className="text-[10px] font-semibold uppercase text-[var(--ink-secondary)]"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          CAMPAIGN TURN
-                        </div>
-                        <div
-                          className="text-[14px] font-bold text-[var(--ink-primary)]"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          {publicView.turn} / {publicView.maxTurns}
-                        </div>
+                      <div
+                        className="text-[20px] font-bold text-[var(--accent-navy)] leading-tight"
+                        style={{ fontFamily: 'var(--font-display)' }}
+                      >
+                        {currentVP} / 100 VP
                       </div>
                     </div>
-
-                    {publicView.outcome.status !== 'in_progress' && (
-                      <div className="bg-[var(--accent-crimson)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] p-3 flex flex-col gap-2">
-                        <div
-                          className="text-[14px] font-bold uppercase tracking-[0.05em]"
-                          style={{ fontFamily: 'var(--font-display)' }}
-                        >
-                          {publicView.outcome.status.replace(/_/g, ' ')}
-                        </div>
-                        <p className="text-[12px] leading-snug">{publicView.outcome.reason}</p>
-                        <button
-                          type="button"
-                          onClick={handleResetCampaign}
-                          className="min-h-[44px] px-3 bg-[var(--bg-card)] text-[var(--ink-primary)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[11px] font-bold uppercase cursor-pointer"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          RESTART NORMANDY CAMPAIGN
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Qualitative Command Climate Cues — STRICTLY ZERO NUMERIC TRUST */}
-                    <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2.5">
-                      <h3
-                        className="text-[10.5px] font-bold uppercase tracking-[0.05em] text-[var(--accent-navy)] mb-1.5"
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        SHAEF COMMAND CLIMATE (QUALITATIVE ASSESSMENT)
-                      </h3>
-                      <ul className="space-y-1.5 text-[12px] leading-snug text-[var(--ink-primary)]">
-                        {publicView.commandClimateCues.map((cue, idx) => (
-                          <li
-                            key={idx}
-                            className="pl-2 border-l-2 border-[var(--accent-crimson)]"
-                          >
-                            {cue}
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-
-                    {/* 9 VP Objectives Table */}
-                    <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] overflow-hidden">
-                      <div
-                        className="px-2.5 py-1.5 bg-[var(--bg-paper)] border-b border-[var(--border-hairline)] text-[10px] font-bold uppercase text-[var(--ink-secondary)]"
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        STRATEGIC VP OBJECTIVES (9 CITIES)
-                      </div>
-                      <ul className="divide-y divide-[var(--border-hairline)]">
-                        {vpCities.map((city) => (
-                          <li
-                            key={hexKey(city.col, city.row)}
-                            className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[12px]"
-                          >
-                            <span className="font-medium text-[var(--ink-primary)] truncate">
-                              {city.cityName}
-                            </span>
-                            <div
-                              className="flex items-center gap-2 shrink-0 text-[10.5px] font-bold"
-                              style={{ fontFamily: 'var(--font-mono)' }}
-                            >
-                              <span
-                                className={
-                                  city.owner === 'allies'
-                                    ? 'text-[var(--status-good)]'
-                                    : 'text-[var(--ink-secondary)]'
-                                }
-                              >
-                                {city.owner === 'allies' ? 'ALLIED' : 'AXIS'}
-                              </span>
-                              <span className="text-[var(--ink-primary)]">{city.vpValue} VP</span>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  </>
-                )}
-
-                {/* 2. TELETYPE SITREP SHEET */}
-                {activeModal === 'sitrep' && (
-                  <>
+                  </div>
+                  <div className="text-right shrink-0">
                     <div
-                      className="px-2.5 py-2 bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] text-[10.5px] font-semibold uppercase flex flex-wrap items-center justify-between gap-1.5"
+                      className="text-[9.5px] font-semibold uppercase text-[var(--ink-secondary)]"
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
-                      <span>SHAEF • SECRET • {formatDisplayDate(publicView.dateISO)}</span>
-                      <span className="text-[var(--accent-navy)]">
-                        WX: {formatWeatherShort(publicView.weather)} • FUEL {publicView.fuelPool}%
-                      </span>
+                      TURN
                     </div>
-
-                    {/* Active Actionable Dispatch (if present) */}
-                    {unresolvedDispatch !== null ? (
-                      <section className="bg-[var(--bg-card)] border-[1.5px] border-[var(--accent-crimson)] rounded-[2px] p-2.5 flex flex-col gap-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className="px-1.5 py-0.5 bg-[var(--accent-crimson)] text-[#FAF7F0] text-[9.5px] font-bold uppercase rounded-[2px]"
-                            style={{ fontFamily: 'var(--font-mono)' }}
-                          >
-                            {unresolvedDispatch.priority} CABLE
-                          </span>
-                          <span
-                            className="text-[10px] font-semibold text-[var(--ink-secondary)]"
-                            style={{ fontFamily: 'var(--font-mono)' }}
-                          >
-                            FROM: {unresolvedDispatch.from}
-                          </span>
-                        </div>
-                        <div
-                          className="text-[13px] font-bold uppercase text-[var(--ink-primary)]"
-                          style={{ fontFamily: 'var(--font-display)' }}
-                        >
-                          {unresolvedDispatch.subject}
-                        </div>
-                        <p className="text-[12px] leading-relaxed text-[var(--ink-primary)]">
-                          {unresolvedDispatch.body}
-                        </p>
-                        {unresolvedDispatch.options !== undefined && (
-                          <div className="flex flex-col gap-1.5 pt-1">
-                            {unresolvedDispatch.options.map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() =>
-                                  handleReplyDispatch(unresolvedDispatch.instanceId, opt.id)
-                                }
-                                className="min-h-[44px] px-2.5 py-2 text-left bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] cursor-pointer hover:bg-[var(--bg-map-land)]"
-                              >
-                                <div
-                                  className="text-[11px] font-bold uppercase text-[var(--accent-crimson)]"
-                                  style={{ fontFamily: 'var(--font-mono)' }}
-                                >
-                                  {opt.label}
-                                </div>
-                                <div className="text-[11px] text-[var(--ink-secondary)] leading-snug mt-0.5">
-                                  {opt.effectSummary}
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </section>
-                    ) : (
-                      <div
-                        className="px-2.5 py-2 bg-[var(--bg-card)] border border-[var(--border-hairline)] rounded-[2px] text-[11px] text-[var(--ink-secondary)]"
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        NO PRIORITY TELEPRINTER DISPATCHES AWAITING REPLY THIS TURN.
-                      </div>
-                    )}
-
-                    {/* Recent Battle Log */}
-                    <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] overflow-hidden">
-                      <div
-                        className="px-2.5 py-1.5 bg-[var(--bg-paper)] border-b border-[var(--border-hairline)] text-[10px] font-bold uppercase text-[var(--ink-secondary)]"
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        OPERATIONAL BATTLE LOG ({publicView.battleLog.length})
-                      </div>
-                      <ul className="divide-y divide-[var(--border-hairline)] text-[11.5px] leading-snug">
-                        {[...publicView.battleLog].reverse().slice(0, 20).map((entry, idx) => (
-                          <li key={idx} className="px-2.5 py-2 text-[var(--ink-primary)]">
-                            {entry}
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  </>
-                )}
-
-                {/* 3. STAFF & COMMAND CLIMATE SUMMARY (ZERO NUMERIC TRUST) */}
-                {activeModal === 'staff' && (
-                  <>
-                    <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2.5">
-                      <h3
-                        className="text-[10.5px] font-bold uppercase tracking-[0.05em] text-[var(--accent-navy)] mb-1.5"
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        COALITION COMMAND CLIMATE
-                      </h3>
-                      <ul className="space-y-1.5 text-[12px] leading-snug text-[var(--ink-primary)]">
-                        {publicView.commandClimateCues.map((cue, idx) => (
-                          <li
-                            key={idx}
-                            className="pl-2 border-l-2 border-[var(--accent-navy)]"
-                          >
-                            {cue}
-                          </li>
-                        ))}
-                      </ul>
-                      <div
-                        className="mt-2 pt-2 border-t border-[var(--border-hairline)] flex flex-wrap gap-2 text-[10px] font-semibold uppercase text-[var(--ink-secondary)]"
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        <span>
-                          PRESS: {publicView.hqPolicies.pressPosture.replace(/_/g, ' ')}
-                        </span>
-                        <span>•</span>
-                        <span>
-                          FLIGHT:{' '}
-                          {publicView.commanderVisitUsedThisTurn ? 'EXPENDED' : 'READY (1/1)'}
-                        </span>
-                      </div>
-                    </section>
-
-                    <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] overflow-hidden">
-                      <div
-                        className="px-2.5 py-1.5 bg-[var(--bg-paper)] border-b border-[var(--border-hairline)] text-[10px] font-bold uppercase text-[var(--ink-secondary)]"
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        ACTIVE 6-SLOT SHAEF GENERAL STAFF
-                      </div>
-                      <ul className="divide-y divide-[var(--border-hairline)]">
-                        {STAFF_SLOTS.map((slotKey) => {
-                          const officer = getStaffOfficer(slotKey, publicView.staff[slotKey]);
-                          if (officer === undefined) return null;
-                          return (
-                            <li key={slotKey} className="px-2.5 py-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <span
-                                  className="text-[11px] font-bold uppercase text-[var(--ink-primary)]"
-                                  style={{ fontFamily: 'var(--font-mono)' }}
-                                >
-                                  {officer.roleTitle}
-                                </span>
-                                <span className="text-[11px] font-semibold text-[var(--accent-navy)]">
-                                  {officer.name}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-[var(--ink-secondary)] leading-snug mt-0.5">
-                                {officer.buffSummary}
-                              </p>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </section>
-                  </>
-                )}
-
-                {/* 4. SUPPLY, PORTS, SCHELDT & 3-BUCKET AIR SUMMARY */}
-                {activeModal === 'supply' && (
-                  <>
                     <div
-                      className="grid grid-cols-3 gap-1.5 text-center"
+                      className="text-[14px] font-bold text-[var(--ink-primary)]"
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
-                      <div className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2">
-                        <div className="text-[9px] font-semibold text-[var(--ink-secondary)]">
-                          FUEL POOL
-                        </div>
-                        <div className="text-[16px] font-bold text-[var(--ink-primary)]">
-                          {publicView.fuelPool}%
-                        </div>
-                      </div>
-                      <div className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2">
-                        <div className="text-[9px] font-semibold text-[var(--ink-secondary)]">
-                          REPLACEMENTS
-                        </div>
-                        <div className="text-[16px] font-bold text-[var(--ink-primary)]">
-                          {publicView.replacementPoints} RP
-                        </div>
-                      </div>
-                      <div className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2">
-                        <div className="text-[9px] font-semibold text-[var(--ink-secondary)]">
-                          WINTER GEAR
-                        </div>
-                        <div className="text-[16px] font-bold text-[var(--ink-primary)]">
-                          {publicView.winterReadiness}%
-                        </div>
-                      </div>
+                      {publicView.turn} / {publicView.maxTurns}
                     </div>
+                  </div>
+                </div>
 
-                    {/* Red Ball Mix & 3-Bucket Air */}
-                    <div className="grid grid-cols-2 gap-2">
-                      <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2">
-                        <div
-                          className="text-[9.5px] font-bold uppercase text-[var(--accent-navy)] mb-1"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          RED BALL MIX
-                        </div>
-                        <div
-                          className="text-[10.5px] space-y-0.5 text-[var(--ink-primary)]"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          <div>FUEL/AMMO: {publicView.hqPolicies.shippingMix.fuelAmmo}%</div>
-                          <div>WINTER: {publicView.hqPolicies.shippingMix.winterGear}%</div>
-                          <div>RELIEF: {publicView.hqPolicies.shippingMix.civilianRelief}%</div>
-                        </div>
-                      </section>
-
-                      <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2">
-                        <div
-                          className="text-[9.5px] font-bold uppercase text-[var(--accent-navy)] mb-1"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          AIR WINGS ({publicView.airWingsTotal})
-                        </div>
-                        <div
-                          className="text-[10.5px] space-y-0.5 text-[var(--ink-primary)]"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          <div>CORPS CAS: {attachedCasWings}</div>
-                          <div>STRAT MSN: {strategicMissionWings}</div>
-                          <div>STRAT BOMB: {publicView.airStrategicBombingWings}</div>
-                        </div>
-                      </section>
+                {publicView.outcome.status !== 'in_progress' && (
+                  <div className="bg-[var(--accent-crimson)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] p-3 flex flex-col gap-2">
+                    <div
+                      className="text-[14px] font-bold uppercase tracking-[0.05em]"
+                      style={{ fontFamily: 'var(--font-display)' }}
+                    >
+                      {publicView.outcome.status.replace(/_/g, ' ')}
                     </div>
-
-                    {/* Antwerp / Scheldt Gate */}
-                    <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className="text-[10.5px] font-bold uppercase text-[var(--ink-primary)]"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          ANTWERP & SCHELDT GATE
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 text-[9.5px] font-bold uppercase rounded-[2px] border ${
-                            antwerpTile?.portActive
-                              ? 'border-[var(--status-good)] text-[var(--status-good)]'
-                              : 'border-[var(--accent-crimson)] text-[var(--accent-crimson)]'
-                          }`}
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          {antwerpTile?.portActive ? 'OPEN (+60 CAP)' : 'CLOSED'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[var(--ink-secondary)] mt-1 leading-snug">
-                        {scheldtCleared
-                          ? 'Scheldt approaches cleared.'
-                          : `Scheldt estuary hexes (${SCHELDT_ESTUARY_HEXES.map((c) => `${String(c.col)},${String(c.row)}`).join(' & ')}) must be cleared to open Antwerp's 60-capacity port.`}
-                      </p>
-                    </section>
-
-                    {/* Theater Ports List */}
-                    <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] overflow-hidden">
-                      <div
-                        className="px-2.5 py-1.5 bg-[var(--bg-paper)] border-b border-[var(--border-hairline)] text-[10px] font-bold uppercase text-[var(--ink-secondary)]"
-                        style={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        THEATER PORTS & BEACHHEADS
-                      </div>
-                      <ul className="divide-y divide-[var(--border-hairline)]">
-                        {portHexes.map((port) => (
-                          <li
-                            key={hexKey(port.col, port.row)}
-                            className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11.5px]"
-                          >
-                            <span className="font-medium text-[var(--ink-primary)] truncate">
-                              {port.cityName ?? 'Mulberry Harbor'} ({port.col},{port.row})
-                            </span>
-                            <span
-                              className={`shrink-0 text-[10px] font-bold uppercase ${
-                                port.portActive
-                                  ? 'text-[var(--status-good)]'
-                                  : port.owner === 'allies'
-                                    ? 'text-[var(--accent-crimson)]'
-                                    : 'text-[var(--ink-secondary)]'
-                              }`}
-                              style={{ fontFamily: 'var(--font-mono)' }}
-                            >
-                              {port.portActive
-                                ? `ACTIVE +${String(port.portCapacity)}`
-                                : port.owner === 'allies'
-                                  ? `BLOCKED (${String(port.portCapacity)})`
-                                  : `AXIS (${String(port.portCapacity)})`}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  </>
+                    <p className="text-[12px] leading-snug">{publicView.outcome.reason}</p>
+                    <button
+                      type="button"
+                      onClick={handleNewCampaign}
+                      className="min-h-[44px] px-3 bg-[var(--bg-card)] text-[var(--ink-primary)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[11px] font-bold uppercase cursor-pointer"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      NEW CAMPAIGN (TURN 0)
+                    </button>
+                  </div>
                 )}
+
+                {/* Qualitative Command Climate Cues Only */}
+                <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] p-2.5">
+                  <h3
+                    className="text-[10.5px] font-bold uppercase tracking-[0.05em] text-[var(--accent-navy)] mb-1.5"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  >
+                    SHAEF COMMAND CLIMATE (QUALITATIVE ASSESSMENT)
+                  </h3>
+                  <ul className="space-y-1.5 text-[12px] leading-snug text-[var(--ink-primary)]">
+                    {publicView.commandClimateCues.map((cue, idx) => (
+                      <li
+                        key={idx}
+                        className="pl-2 border-l-2 border-[var(--accent-crimson)]"
+                      >
+                        {cue}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                {/* 9 Strategic VP Objectives Table */}
+                <section className="bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] overflow-hidden">
+                  <div
+                    className="px-2.5 py-1.5 bg-[var(--bg-paper)] border-b border-[var(--border-hairline)] text-[10px] font-bold uppercase text-[var(--ink-secondary)]"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  >
+                    STRATEGIC VP OBJECTIVES (9 CITIES)
+                  </div>
+                  <ul className="divide-y divide-[var(--border-hairline)]">
+                    {vpCities.map((city) => (
+                      <li
+                        key={hexKey(city.col, city.row)}
+                        className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[12px]"
+                      >
+                        <span className="font-medium text-[var(--ink-primary)] truncate">
+                          {city.cityName}
+                        </span>
+                        <div
+                          className="flex items-center gap-2 shrink-0 text-[10.5px] font-bold"
+                          style={{ fontFamily: 'var(--font-mono)' }}
+                        >
+                          <span
+                            className={
+                              city.owner === 'allies'
+                                ? 'text-[var(--status-good)]'
+                                : 'text-[var(--ink-secondary)]'
+                            }
+                          >
+                            {city.owner === 'allies' ? 'ALLIED' : 'AXIS'}
+                          </span>
+                          <span className="text-[var(--ink-primary)]">{city.vpValue} VP</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               </div>
             </div>
           </div>
@@ -1849,5 +2093,3 @@ export function App() {
     </div>
   );
 }
-
-export default App;

@@ -14,10 +14,12 @@ import type {
   HexTile,
   PublicCampaignView,
   RiverName,
+  StrategicAirMissionType,
   TerrainType,
   WeatherType,
 } from '../engine/types.ts';
 import {
+  canStackDivisionAt,
   getHex,
   getNeighborCoord,
   getNeighbors,
@@ -72,11 +74,31 @@ export interface MapFocusRequest {
   readonly seq: number;
 }
 
+export interface MapFocusTarget {
+  readonly col: number;
+  readonly row: number;
+  readonly zoom?: number;
+  readonly forceDivisionsLens?: boolean;
+  readonly nonce: number;
+}
+
+export interface PickingAirborneDropState {
+  readonly divisionId: string;
+  readonly corpsId: string;
+}
+
+export interface PickingStrategicAirState {
+  readonly missionType: StrategicAirMissionType;
+  readonly wings: 1 | 2;
+}
+
 export interface MapViewportProps {
   readonly publicView: PublicCampaignView;
   readonly selectedDivisionId: string | null;
   readonly selectedCorpsId: string | null;
   readonly pickingStandingOrderCorpsId: string | null;
+  readonly pickingAirborneDrop?: PickingAirborneDropState | null;
+  readonly pickingStrategicAir?: PickingStrategicAirState | null;
   readonly reachableHexes: ReadonlyMap<string, ReachableHexEntry>;
   readonly attackableHexKeys: ReadonlySet<string>;
   readonly supplyDistances: ReadonlyMap<string, number>;
@@ -85,6 +107,7 @@ export interface MapViewportProps {
   readonly attackPreview: ActiveAttackPreview | null;
   readonly initialCenterHex?: HexCoord;
   readonly focusRequest?: MapFocusRequest | null;
+  readonly focusTarget?: MapFocusTarget | null;
   readonly onSelectDivision: (divisionId: string) => void;
   readonly onSelectCorps: (corpsId: string) => void;
   readonly onClearSelection: () => void;
@@ -93,6 +116,8 @@ export interface MapViewportProps {
   readonly onConfirmAttack: () => void;
   readonly onCancelAttackPreview: () => void;
   readonly onCancelStandingOrderPick: () => void;
+  readonly onCancelAirborneDropPick?: () => void;
+  readonly onCancelStrategicAirPick?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -542,6 +567,8 @@ export function MapViewport(props: MapViewportProps) {
     selectedDivisionId,
     selectedCorpsId,
     pickingStandingOrderCorpsId,
+    pickingAirborneDrop = null,
+    pickingStrategicAir = null,
     reachableHexes,
     attackableHexKeys,
     supplyDistances,
@@ -550,6 +577,7 @@ export function MapViewport(props: MapViewportProps) {
     attackPreview,
     initialCenterHex,
     focusRequest,
+    focusTarget = null,
     onSelectDivision,
     onSelectCorps,
     onClearSelection,
@@ -558,6 +586,8 @@ export function MapViewport(props: MapViewportProps) {
     onConfirmAttack,
     onCancelAttackPreview,
     onCancelStandingOrderPick,
+    onCancelAirborneDropPick,
+    onCancelStrategicAirPick,
   } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -657,6 +687,30 @@ export function MapViewport(props: MapViewportProps) {
     return set;
   }, [publicView.pendingAttacks]);
 
+  const isAnyHexPickActive =
+    pickingStandingOrderCorpsId !== null ||
+    pickingAirborneDrop !== null ||
+    pickingStrategicAir !== null;
+
+  // Highlight valid non-sea clear/urban/bridge Airborne Drop target hexes (1..6 hexes, stackable)
+  const validAirborneDropHexKeys = useMemo<ReadonlySet<string>>(() => {
+    const keys = new Set<string>();
+    if (pickingAirborneDrop === null) return keys;
+    const entry = divisionLookup.get(pickingAirborneDrop.divisionId);
+    if (entry === undefined) return keys;
+    for (const tile of publicView.hexes) {
+      if (!isPassableTerrain(tile.terrain)) continue;
+      const validTerrain =
+        tile.terrain === 'clear' || tile.terrain === 'urban' || tile.riverEdges.length > 0;
+      if (!validTerrain) continue;
+      const dist = hexDistance(entry.division, tile);
+      if (dist < 1 || dist > 6) continue;
+      if (!canStackDivisionAt(publicView, tile, entry.division)) continue;
+      keys.add(hexKey(tile.col, tile.row));
+    }
+    return keys;
+  }, [divisionLookup, pickingAirborneDrop, publicView]);
+
   // Keep latest render inputs in a ref so rAF Canvas draws never depend on React re-renders during drag
   const renderInputsRef = useRef({
     publicView,
@@ -668,6 +722,7 @@ export function MapViewport(props: MapViewportProps) {
     selectedCorpsId,
     activeSelectedCorps,
     pickingStandingOrderCorpsId,
+    validAirborneDropHexKeys,
     reachableHexes,
     attackableHexKeys,
     supplyDistances,
@@ -687,6 +742,7 @@ export function MapViewport(props: MapViewportProps) {
     selectedCorpsId,
     activeSelectedCorps,
     pickingStandingOrderCorpsId,
+    validAirborneDropHexKeys,
     reachableHexes,
     attackableHexKeys,
     supplyDistances,
@@ -727,6 +783,7 @@ export function MapViewport(props: MapViewportProps) {
       lensMode: lens,
       selectedDivisionId: selDivId,
       activeSelectedCorps: selCorps,
+      validAirborneDropHexKeys: airborneDropKeys,
       reachableHexes: reachMap,
       attackableHexKeys: atkKeys,
       supplyDistances: supDist,
@@ -1291,6 +1348,34 @@ export function MapViewport(props: MapViewportProps) {
       }
     }
 
+    // 13b. Valid Airborne Drop Target Hexes (Emerald Highlight, 1..6 hexes)
+    if (airborneDropKeys.size > 0) {
+      for (const key of airborneDropKeys) {
+        const comma = key.indexOf(',');
+        const col = Number(key.slice(0, comma));
+        const row = Number(key.slice(comma + 1));
+        const idx = row * MAP_COLS + col;
+        const poly = geo.polygons[idx];
+        const center = geo.centers[idx];
+        if (poly === undefined || center === undefined) continue;
+        if (
+          center.x < vis.minX ||
+          center.x > vis.maxX ||
+          center.y < vis.minY ||
+          center.y > vis.maxY
+        ) {
+          continue;
+        }
+        drawPolygonPath(ctx, poly);
+        ctx.fillStyle = 'rgba(46, 107, 62, 0.24)';
+        ctx.fill();
+        ctx.strokeStyle = '#2E6B3E';
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+      }
+      drawPerimeterOutline(ctx, airborneDropKeys, hexes, '#2E6B3E', 2.2, true);
+    }
+
     // 14. 23 Anchored Cities, VP Stars & Ports
     for (let i = 0; i < hexes.length; i += 1) {
       const tile = hexes[i];
@@ -1631,6 +1716,7 @@ export function MapViewport(props: MapViewportProps) {
     selectedDivisionId,
     selectedCorpsId,
     pickingStandingOrderCorpsId,
+    validAirborneDropHexKeys,
     reachableHexes,
     attackableHexKeys,
     supplyDistances,
@@ -1655,6 +1741,27 @@ export function MapViewport(props: MapViewportProps) {
     );
     animateCameraTo(target, 220);
   }, [focusRequest, viewportSize.height, viewportSize.width, animateCameraTo]);
+
+  // Handle external focusTarget (CorpsDrawer FOCUS & TurnZeroWizard landing-site launch)
+  const lastHandledFocusNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (focusTarget === null || focusTarget === undefined) return;
+    if (viewportSize.width <= 0 || viewportSize.height <= 0) return;
+    if (lastHandledFocusNonceRef.current === focusTarget.nonce) return;
+    lastHandledFocusNonceRef.current = focusTarget.nonce;
+    if (focusTarget.forceDivisionsLens === true) {
+      setLensMode('divisions');
+    }
+    const desiredZoom = focusTarget.zoom ?? Math.max(cameraRef.current.zoom, 1.55);
+    const target = centerCameraOnHex(
+      { col: focusTarget.col, row: focusTarget.row },
+      viewportSize.width,
+      viewportSize.height,
+      desiredZoom,
+      HEX_SIZE,
+    );
+    animateCameraTo(target, 220);
+  }, [focusTarget, viewportSize.height, viewportSize.width, animateCameraTo]);
 
   // Clean up rAFs & timers on unmount
   useEffect(() => {
@@ -2113,7 +2220,7 @@ export function MapViewport(props: MapViewportProps) {
   const handleCounterCorpsClick = (e: React.MouseEvent, corps: Corps) => {
     e.stopPropagation();
     if (suppressClickRef.current) return;
-    if (pickingStandingOrderCorpsId !== null) {
+    if (isAnyHexPickActive) {
       onHexTap({ col: corps.col, row: corps.row });
       return;
     }
@@ -2127,7 +2234,7 @@ export function MapViewport(props: MapViewportProps) {
   const handleCounterDivisionClick = (e: React.MouseEvent, division: Division) => {
     e.stopPropagation();
     if (suppressClickRef.current) return;
-    if (pickingStandingOrderCorpsId !== null) {
+    if (isAnyHexPickActive) {
       onHexTap({ col: division.col, row: division.row });
       return;
     }
@@ -2419,7 +2526,7 @@ export function MapViewport(props: MapViewportProps) {
         )}
       </div>
 
-      {/* Layer 3: Standing Order Hex-Pick Banner */}
+      {/* Layer 3: Active Hex-Pick Mode Banner (Standing Order, Airborne Drop, or Strategic Air) */}
       {pickingStandingOrderCorpsId !== null && (
         <div
           data-map-chrome="true"
@@ -2443,8 +2550,57 @@ export function MapViewport(props: MapViewportProps) {
         </div>
       )}
 
+      {pickingStandingOrderCorpsId === null && pickingAirborneDrop !== null && (
+        <div
+          data-map-chrome="true"
+          className="absolute top-2 left-2 right-2 z-40 bg-[var(--status-good)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] px-2.5 py-1.5 flex items-center justify-between gap-2"
+          style={{ boxShadow: '2px 2px 0 #1F2326' }}
+        >
+          <span
+            className="text-[10.5px] font-semibold uppercase tracking-[0.04em] leading-tight"
+            style={{ fontFamily: 'var(--font-mono)' }}
+          >
+            TAP GREEN HEX (1–6 HEXES) FOR AIRBORNE DROP ({validAirborneDropHexKeys.size} VALID)
+          </span>
+          <button
+            type="button"
+            onClick={onCancelAirborneDropPick}
+            className="min-w-[44px] min-h-[44px] px-2 bg-[var(--bg-card)] text-[var(--ink-primary)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10.5px] font-semibold uppercase cursor-pointer shrink-0"
+            style={{ fontFamily: 'var(--font-mono)' }}
+          >
+            CANCEL
+          </button>
+        </div>
+      )}
+
+      {pickingStandingOrderCorpsId === null &&
+        pickingAirborneDrop === null &&
+        pickingStrategicAir !== null && (
+          <div
+            data-map-chrome="true"
+            className="absolute top-2 left-2 right-2 z-40 bg-[var(--accent-crimson)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] px-2.5 py-1.5 flex items-center justify-between gap-2"
+            style={{ boxShadow: '2px 2px 0 #1F2326' }}
+          >
+            <span
+              className="text-[10.5px] font-semibold uppercase tracking-[0.04em] leading-tight"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              TAP LAND HEX FOR {pickingStrategicAir.missionType.replace(/_/g, ' ').toUpperCase()} (
+              {pickingStrategicAir.wings}W)
+            </span>
+            <button
+              type="button"
+              onClick={onCancelStrategicAirPick}
+              className="min-w-[44px] min-h-[44px] px-2 bg-[var(--bg-card)] text-[var(--ink-primary)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10.5px] font-semibold uppercase cursor-pointer shrink-0"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              CANCEL
+            </button>
+          </div>
+        )}
+
       {/* Layer 4: Top Floating Pills (Sector Jump + VIEW Lens Toggle — all >= 44x44px) */}
-      {pickingStandingOrderCorpsId === null && attackPreview === null && (
+      {!isAnyHexPickActive && attackPreview === null && (
         <div
           data-map-chrome="true"
           className="absolute top-2 left-2 right-2 z-30 flex items-start justify-between gap-1.5 pointer-events-none"
@@ -2513,8 +2669,8 @@ export function MapViewport(props: MapViewportProps) {
         </div>
       )}
 
-      {/* Layer 5: Bottom Cartographic Scale Tag + Zoom Stepper + Layer Toggle (hidden beneath active Attack Preview) */}
-      {attackPreview === null && (
+      {/* Layer 5: Bottom Cartographic Scale Tag + Zoom Stepper + Layer Toggle (hidden beneath active Attack Preview or Hex Pick) */}
+      {!isAnyHexPickActive && attackPreview === null && (
         <>
           {/* Cartographic Scale Caption (bottom-left) */}
           <div
