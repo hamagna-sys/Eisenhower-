@@ -15,9 +15,7 @@ import type {
   HexDirection,
   HexTile,
   PublicCampaignView,
-  RiverName,
   StrategicAirMissionType,
-  TerrainType,
   WeatherType,
 } from '../engine/types.ts';
 import {
@@ -34,6 +32,17 @@ import type { ReachableHexEntry } from '../engine/hexMath.ts';
 import { CommanderPortrait } from './CommanderPortrait.tsx';
 import { UnitInsignia } from './UnitInsignia.tsx';
 import {
+  bakeOption2AtlasBasemap,
+  buildAtlasVectorGeometry,
+  chaikinSmooth,
+  chainEdgeSegments,
+  clipToAtlasLandmass,
+  drawAlliedSeaSupplyLanes,
+  drawSecondaryHistoricalTowns,
+  getAtlasSectorCaption,
+} from './mapAtlasBasemap.ts';
+import type { AtlasVectorGeometry, Segment2D } from './mapAtlasBasemap.ts';
+import {
   HEX_SIZE,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -44,6 +53,7 @@ import {
   clampCamera,
   computePinchCamera,
   getHexPolygonPoints,
+  getMapWorldBounds,
   getSectorCamera,
   getSharedHexEdge,
   hexToWorld,
@@ -133,24 +143,7 @@ export interface MapViewportProps {
 // Option C Editorial Military Atlas Cartographic Palette & Helpers
 // ---------------------------------------------------------------------------
 
-const TERRAIN_FILL: Readonly<Record<TerrainType, string>> = {
-  sea: '#D8E2E8',
-  border_neutral: '#DFD9CA',
-  clear: '#ECE6D5',
-  bocage: '#E2DEC8',
-  forest: '#D4DEC7',
-  rough: '#E2D8C0',
-  polder: '#D4E1D9',
-  urban: '#DDD5C3',
-  westwall: '#D8D2C5',
-};
-
-const SEA_WATERMARKS: readonly { readonly text: string; readonly col: number; readonly row: number }[] = [
-  { text: 'ENGLISH CHANNEL', col: 9.5, row: 7.5 },
-  { text: 'NORTH SEA', col: 15.5, row: 2.5 },
-  { text: 'BAY OF BISCAY', col: 2.5, row: 25.0 },
-  { text: 'MEDITERRANEAN', col: 17.5, row: 35.2 },
-];
+const MAP_WORLD_BOUNDS = getMapWorldBounds(HEX_SIZE);
 
 const OUTCOME_BAND_STYLE: Readonly<
   Record<CombatOutcomeBand, { readonly label: string; readonly bg: string; readonly text: string }>
@@ -162,11 +155,18 @@ const OUTCOME_BAND_STYLE: Readonly<
   overrun: { label: 'OVERRUN', bg: '#2E6B3E', text: '#FAF7F0' },
 };
 
-const WEATHER_TINT: Readonly<Record<WeatherType, string | null>> = {
+const WEATHER_TINT_TERRAIN: Readonly<Record<WeatherType, string | null>> = {
   clear: null,
-  overcast: 'rgba(92, 108, 122, 0.09)',
-  rain_mud: 'rgba(60, 88, 112, 0.14)',
-  snow_freeze: 'rgba(232, 240, 248, 0.24)',
+  overcast: 'rgba(82, 102, 118, 0.07)',
+  rain_mud: 'rgba(48, 72, 92, 0.14)',
+  snow_freeze: 'rgba(232, 242, 250, 0.28)',
+};
+
+const WEATHER_TINT_AIR: Readonly<Record<WeatherType, string | null>> = {
+  clear: null,
+  overcast: 'rgba(92, 108, 122, 0.11)',
+  rain_mud: 'rgba(60, 88, 112, 0.16)',
+  snow_freeze: 'rgba(232, 240, 248, 0.28)',
 };
 
 const TOUCH_CLICK_DEDUPE_MS = 450;
@@ -174,37 +174,24 @@ const INERTIA_MIN_SPEED = 0.05;
 const INERTIA_FRICTION = 0.91;
 const SECTOR_ZOOM_TARGET = 1.05;
 
-interface StaticEdgeSegment {
-  readonly p1: Point2D;
-  readonly p2: Point2D;
-}
-
-interface StaticRiverSegment extends StaticEdgeSegment {
-  readonly name: RiverName;
-}
-
-interface StaticLinkSegment {
+interface StaticRailLink {
   readonly a: HexCoord;
   readonly b: HexCoord;
   readonly p1: Point2D;
   readonly p2: Point2D;
-  readonly isRail: boolean;
 }
 
 interface StaticMapGeometry {
   readonly centers: readonly Point2D[];
   readonly polygons: readonly (readonly Point2D[])[];
-  readonly coastEdges: readonly StaticEdgeSegment[];
-  readonly riverSegments: readonly StaticRiverSegment[];
-  readonly transportLinks: readonly StaticLinkSegment[];
+  readonly railLinks: readonly StaticRailLink[];
+  readonly atlasGeo: AtlasVectorGeometry;
 }
 
 function buildStaticMapGeometry(hexes: readonly HexTile[]): StaticMapGeometry {
   const centers: Point2D[] = new Array(hexes.length);
   const polygons: (readonly Point2D[])[] = new Array(hexes.length);
-  const coastEdges: StaticEdgeSegment[] = [];
-  const riverSegments: StaticRiverSegment[] = [];
-  const transportLinks: StaticLinkSegment[] = [];
+  const railLinks: StaticRailLink[] = [];
 
   for (let i = 0; i < hexes.length; i += 1) {
     const tile = hexes[i];
@@ -214,67 +201,35 @@ function buildStaticMapGeometry(hexes: readonly HexTile[]): StaticMapGeometry {
     polygons[i] = getHexPolygonPoints(center, HEX_SIZE);
   }
 
-  const seenRivers = new Set<string>();
-  const seenCoasts = new Set<string>();
   const seenLinks = new Set<string>();
 
   for (let i = 0; i < hexes.length; i += 1) {
     const tile = hexes[i];
-    if (tile === undefined) continue;
+    if (tile === undefined || !tile.hasRail) continue;
     const aKey = hexKey(tile.col, tile.row);
 
-    // Deduplicated coastlines & transport links
     for (const { coord: nCoord } of getNeighbors(tile)) {
       const neighbor = getHex(hexes, nCoord.col, nCoord.row);
-      if (neighbor === undefined) continue;
+      if (neighbor === undefined || !neighbor.hasRail) continue;
       const bKey = hexKey(nCoord.col, nCoord.row);
       const pairKey = aKey < bKey ? `${aKey}|${bKey}` : `${bKey}|${aKey}`;
-
-      if (
-        !seenCoasts.has(pairKey) &&
-        ((tile.terrain === 'sea' && neighbor.terrain !== 'sea') ||
-          (tile.terrain !== 'sea' && neighbor.terrain === 'sea'))
-      ) {
-        seenCoasts.add(pairKey);
-        const edge = getSharedHexEdge(tile, nCoord, HEX_SIZE);
-        if (edge !== null) {
-          coastEdges.push({ p1: edge[0], p2: edge[1] });
-        }
-      }
-
-      if (!seenLinks.has(pairKey) && (tile.hasRail || tile.hasRoad) && (neighbor.hasRail || neighbor.hasRoad)) {
-        seenLinks.add(pairKey);
-        const p1 = centers[i];
-        const p2 = centers[neighbor.row * MAP_COLS + neighbor.col];
-        if (p1 !== undefined && p2 !== undefined) {
-          transportLinks.push({
-            a: { col: tile.col, row: tile.row },
-            b: { col: neighbor.col, row: neighbor.row },
-            p1,
-            p2,
-            isRail: tile.hasRail && neighbor.hasRail,
-          });
-        }
-      }
-    }
-
-    // Deduplicated river segments via exact getSharedHexEdge
-    for (const dir of tile.riverEdges) {
-      const nCoord = getNeighborCoord(tile, dir);
-      if (nCoord === null) continue;
-      const bKey = hexKey(nCoord.col, nCoord.row);
-      const pairKey = aKey < bKey ? `${aKey}|${bKey}` : `${bKey}|${aKey}`;
-      if (seenRivers.has(pairKey)) continue;
-      seenRivers.add(pairKey);
-      const edge = getSharedHexEdge(tile, nCoord, HEX_SIZE);
-      if (edge !== null) {
-        const name: RiverName = tile.riverNames?.[dir] ?? 'seine';
-        riverSegments.push({ p1: edge[0], p2: edge[1], name });
+      if (seenLinks.has(pairKey)) continue;
+      seenLinks.add(pairKey);
+      const p1 = centers[i];
+      const p2 = centers[neighbor.row * MAP_COLS + neighbor.col];
+      if (p1 !== undefined && p2 !== undefined) {
+        railLinks.push({
+          a: { col: tile.col, row: tile.row },
+          b: { col: neighbor.col, row: neighbor.row },
+          p1,
+          p2,
+        });
       }
     }
   }
 
-  return { centers, polygons, coastEdges, riverSegments, transportLinks };
+  const atlasGeo = buildAtlasVectorGeometry(HEX_SIZE);
+  return { centers, polygons, railLinks, atlasGeo };
 }
 
 function formatShortDivisionLabel(div: Division): string {
@@ -422,110 +377,6 @@ function drawArrow(
   ctx.restore();
 }
 
-function drawTerrainTexture(
-  ctx: CanvasRenderingContext2D,
-  tile: HexTile,
-  center: Point2D,
-): void {
-  const { x, y } = center;
-  switch (tile.terrain) {
-    case 'border_neutral': {
-      ctx.strokeStyle = 'rgba(84, 91, 97, 0.16)';
-      ctx.lineWidth = 0.9;
-      ctx.beginPath();
-      ctx.moveTo(x - 10, y - 6);
-      ctx.lineTo(x + 6, y + 10);
-      ctx.moveTo(x - 2, y - 10);
-      ctx.lineTo(x + 12, y + 4);
-      ctx.stroke();
-      break;
-    }
-    case 'bocage': {
-      ctx.strokeStyle = 'rgba(66, 94, 58, 0.42)';
-      ctx.lineWidth = 1.05;
-      ctx.beginPath();
-      ctx.moveTo(x - 10, y - 4);
-      ctx.lineTo(x - 1, y - 4);
-      ctx.moveTo(x - 6, y - 9);
-      ctx.lineTo(x - 6, y + 1);
-      ctx.moveTo(x + 2, y + 4);
-      ctx.lineTo(x + 11, y + 4);
-      ctx.moveTo(x + 6, y - 1);
-      ctx.lineTo(x + 6, y + 9);
-      ctx.stroke();
-      break;
-    }
-    case 'forest': {
-      ctx.strokeStyle = 'rgba(52, 84, 50, 0.48)';
-      ctx.lineWidth = 1.1;
-      const tufts: readonly (readonly [number, number])[] = [
-        [-7, -4],
-        [4, -6],
-        [-2, 5],
-        [8, 3],
-      ];
-      for (const [ox, oy] of tufts) {
-        ctx.beginPath();
-        ctx.arc(x + ox, y + oy, 3.3, Math.PI, 0);
-        ctx.stroke();
-      }
-      break;
-    }
-    case 'rough': {
-      ctx.strokeStyle = 'rgba(112, 88, 58, 0.44)';
-      ctx.lineWidth = 1.05;
-      ctx.beginPath();
-      ctx.moveTo(x - 10, y + 3);
-      ctx.quadraticCurveTo(x - 3, y - 7, x + 4, y + 3);
-      ctx.moveTo(x - 2, y + 7);
-      ctx.quadraticCurveTo(x + 5, y - 2, x + 11, y + 7);
-      ctx.stroke();
-      break;
-    }
-    case 'polder': {
-      ctx.strokeStyle = 'rgba(48, 98, 108, 0.46)';
-      ctx.lineWidth = 1.0;
-      ctx.beginPath();
-      ctx.moveTo(x - 10, y - 4);
-      ctx.lineTo(x + 2, y - 4);
-      ctx.moveTo(x - 4, y + 2);
-      ctx.lineTo(x + 10, y + 2);
-      ctx.moveTo(x - 8, y + 7);
-      ctx.lineTo(x + 3, y + 7);
-      ctx.stroke();
-      break;
-    }
-    case 'urban': {
-      ctx.fillStyle = 'rgba(84, 78, 68, 0.22)';
-      ctx.fillRect(x - 8, y - 6, 5, 4);
-      ctx.fillRect(x + 2, y - 7, 6, 4);
-      ctx.fillRect(x - 6, y + 3, 6, 4);
-      ctx.fillRect(x + 3, y + 2, 5, 5);
-      break;
-    }
-    case 'westwall': {
-      // Concrete Siegfried Line dragon's teeth + pillbox motif
-      ctx.strokeStyle = '#33383C';
-      ctx.lineWidth = 1.3;
-      ctx.beginPath();
-      ctx.moveTo(x - 11, y + 5);
-      ctx.lineTo(x - 7, y - 4);
-      ctx.lineTo(x - 3, y + 5);
-      ctx.lineTo(x + 1, y - 4);
-      ctx.lineTo(x + 5, y + 5);
-      ctx.lineTo(x + 9, y - 4);
-      ctx.lineTo(x + 12, y + 5);
-      ctx.stroke();
-      // Pillbox bunker accent
-      ctx.fillStyle = '#9E2A2B';
-      ctx.fillRect(x - 2.5, y - 10, 5, 3);
-      break;
-    }
-    default:
-      break;
-  }
-}
-
 function drawPerimeterOutline(
   ctx: CanvasRenderingContext2D,
   hexKeys: ReadonlySet<string>,
@@ -643,8 +494,9 @@ export function MapViewport(props: MapViewportProps) {
   const drawRafRef = useRef<number | null>(null);
   const wheelSettleTimerRef = useRef<number | null>(null);
 
-  // Build static map geometry once (30x38 hex centers, polygons, coastlines, rivers, transport)
+  // Build static map geometry once (30x38 hex centers, polygons, rail links, Option 2 vector atlas)
   const staticGeoRef = useRef<StaticMapGeometry | null>(null);
+  const basemapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const staticGeo = useMemo(() => {
     if (staticGeoRef.current === null && publicView.hexes.length > 0) {
       staticGeoRef.current = buildStaticMapGeometry(publicView.hexes);
@@ -826,9 +678,9 @@ export function MapViewport(props: MapViewportProps) {
     const cam = cameraRef.current;
     const liveShowDivs = shouldShowDivisions(cam.zoom, lens, selCorps?.id ?? null);
 
-    // 1. Background cartographic sea
+    // 1. Background cartographic sea + cached Option 2 Western Europe vector basemap
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#D8E2E8';
+    ctx.fillStyle = '#DCE5EB';
     ctx.fillRect(0, 0, vp.width, vp.height);
 
     ctx.save();
@@ -836,32 +688,56 @@ export function MapViewport(props: MapViewportProps) {
     ctx.scale(cam.zoom, cam.zoom);
 
     const vis = getVisibleWorldRect(cam, vp.width, vp.height, HEX_SIZE * 2.5);
-
-    // 2. Subtle cartographic graticule grid
-    ctx.strokeStyle = 'rgba(116, 138, 152, 0.2)';
-    ctx.lineWidth = 0.8 / cam.zoom;
-    const stepX = HEX_SIZE * 6;
-    const stepY = HEX_SIZE * Math.sqrt(3) * 4;
-    const startGX = Math.floor(vis.minX / stepX) * stepX;
-    const startGY = Math.floor(vis.minY / stepY) * stepY;
-    ctx.beginPath();
-    for (let gx = startGX; gx <= vis.maxX; gx += stepX) {
-      ctx.moveTo(gx, vis.minY);
-      ctx.lineTo(gx, vis.maxY);
-    }
-    for (let gy = startGY; gy <= vis.maxY; gy += stepY) {
-      ctx.moveTo(vis.minX, gy);
-      ctx.lineTo(vis.maxX, gy);
-    }
-    ctx.stroke();
-
-    // 3. Draw visible 1,140 hex tiles (fill, Allied tint, terrain patterns, grid stroke)
     const hexes = view.hexes;
+
+    if (basemapCanvasRef.current === null && hexes.length > 0) {
+      basemapCanvasRef.current = bakeOption2AtlasBasemap(
+        hexes,
+        geo.centers,
+        geo.polygons,
+        geo.atlasGeo,
+        1.75,
+      );
+    }
+
+    if (basemapCanvasRef.current !== null) {
+      ctx.drawImage(
+        basemapCanvasRef.current,
+        0,
+        0,
+        MAP_WORLD_BOUNDS.width,
+        MAP_WORLD_BOUNDS.height,
+      );
+    }
+
+    // 2. Dynamic land-clipped overlays (Allied territory wash, Supply heatmap, Air/Recon, Rail status, Smoothed Frontline)
+    ctx.save();
+    clipToAtlasLandmass(ctx, geo.atlasGeo);
+
+    const frontlineSegments: Segment2D[] = [];
     for (let i = 0; i < hexes.length; i += 1) {
       const tile = hexes[i];
       const center = geo.centers[i];
       const poly = geo.polygons[i];
       if (tile === undefined || center === undefined || poly === undefined) continue;
+
+      // Collect live Allies vs Axis shared land edges for continuous smoothed frontline
+      if (tile.owner === 'allies' && isPassableTerrain(tile.terrain)) {
+        for (const { coord: nCoord } of getNeighbors(tile)) {
+          const neighbor = getHex(hexes, nCoord.col, nCoord.row);
+          if (
+            neighbor !== undefined &&
+            neighbor.owner === 'axis' &&
+            isPassableTerrain(neighbor.terrain)
+          ) {
+            const edge = getSharedHexEdge(tile, nCoord, HEX_SIZE);
+            if (edge !== null) {
+              frontlineSegments.push({ p1: edge[0], p2: edge[1] });
+            }
+          }
+        }
+      }
+
       if (
         center.x < vis.minX ||
         center.x > vis.maxX ||
@@ -871,24 +747,11 @@ export function MapViewport(props: MapViewportProps) {
         continue;
       }
 
-      drawPolygonPath(ctx, poly);
-      ctx.fillStyle = TERRAIN_FILL[tile.terrain];
-      ctx.fill();
-
-      // Subtle territorial tint on playable land
-      if (isPassableTerrain(tile.terrain)) {
-        if (tile.owner === 'allies') {
-          ctx.fillStyle = 'rgba(28, 53, 94, 0.085)';
-          ctx.fill();
-        } else if (tile.owner === 'axis') {
-          ctx.fillStyle = 'rgba(46, 50, 54, 0.03)';
-          ctx.fill();
-        }
-      }
-
-      // Terrain cartographic texture (clipped cleanly inside hex when needed)
-      if (cam.zoom >= 0.82 && tile.terrain !== 'sea' && tile.terrain !== 'clear') {
-        drawTerrainTexture(ctx, tile, center);
+      // Subtle Allied territorial wash on playable land
+      if (isPassableTerrain(tile.terrain) && tile.owner === 'allies') {
+        drawPolygonPath(ctx, poly);
+        ctx.fillStyle = 'rgba(28, 53, 94, 0.085)';
+        ctx.fill();
       }
 
       // Layer mode: SUPPLY overlay
@@ -931,40 +794,12 @@ export function MapViewport(props: MapViewportProps) {
           ctx.fill();
         }
       }
-
-      // Crisp Swiss-atlas hex grid hairline
-      drawPolygonPath(ctx, poly);
-      ctx.strokeStyle =
-        tile.terrain === 'sea'
-          ? 'rgba(92, 114, 128, 0.14)'
-          : 'rgba(84, 91, 97, 0.24)';
-      ctx.lineWidth = tile.terrain === 'sea' ? 0.55 : 0.75;
-      ctx.stroke();
     }
 
-    // 4. Sea watermarks
-    ctx.save();
-    ctx.fillStyle = 'rgba(88, 112, 128, 0.58)';
-    ctx.font = 'italic 600 11px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const mark of SEA_WATERMARKS) {
-      const worldPt = hexToWorld({ col: mark.col, row: mark.row }, HEX_SIZE);
-      if (
-        worldPt.x >= vis.minX - 80 &&
-        worldPt.x <= vis.maxX + 80 &&
-        worldPt.y >= vis.minY - 40 &&
-        worldPt.y <= vis.maxY + 40
-      ) {
-        ctx.fillText(mark.text, worldPt.x, worldPt.y);
-      }
-    }
-    ctx.restore();
-
-    // 5. Roads & Railways (subtle cartographic transport network)
+    // 3. Live Rail status overlays (operational green / damaged crimson in Supply mode, damaged red dashes in Terrain mode)
     ctx.save();
     ctx.lineCap = 'round';
-    for (const link of geo.transportLinks) {
+    for (const link of geo.railLinks) {
       if (
         Math.max(link.p1.x, link.p2.x) < vis.minX ||
         Math.min(link.p1.x, link.p2.x) > vis.maxX ||
@@ -975,26 +810,11 @@ export function MapViewport(props: MapViewportProps) {
       }
       const tileA = getHex(hexes, link.a.col, link.a.row);
       const tileB = getHex(hexes, link.b.col, link.b.row);
-      if (link.isRail) {
-        const damaged = Boolean(tileA?.railDamaged || tileB?.railDamaged);
-        ctx.strokeStyle =
-          layer === 'supply'
-            ? damaged
-              ? '#9E2A2B'
-              : '#2E6B3E'
-            : damaged
-              ? 'rgba(158, 42, 43, 0.55)'
-              : 'rgba(84, 80, 72, 0.45)';
-        ctx.lineWidth = layer === 'supply' ? 1.8 : 1.15;
-        ctx.setLineDash(damaged ? [3, 3] : []);
-        ctx.beginPath();
-        ctx.moveTo(link.p1.x, link.p1.y);
-        ctx.lineTo(link.p2.x, link.p2.y);
-        ctx.stroke();
-      } else if (cam.zoom >= 0.95) {
-        ctx.setLineDash([]);
-        ctx.strokeStyle = 'rgba(130, 118, 96, 0.36)';
-        ctx.lineWidth = 0.85;
+      const damaged = Boolean(tileA?.railDamaged || tileB?.railDamaged);
+      if (layer === 'supply' || damaged) {
+        ctx.strokeStyle = damaged ? '#9E2A2B' : '#2E6B3E';
+        ctx.lineWidth = layer === 'supply' ? 2.1 : 1.75;
+        ctx.setLineDash(damaged ? [3.5, 3] : []);
         ctx.beginPath();
         ctx.moveTo(link.p1.x, link.p1.y);
         ctx.lineTo(link.p2.x, link.p2.y);
@@ -1003,104 +823,53 @@ export function MapViewport(props: MapViewportProps) {
     }
     ctx.restore();
 
-    // 6. Coastline Engraving (halo + sharp ink shore)
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = 'rgba(116, 145, 164, 0.48)';
-    ctx.lineWidth = 3.8;
-    ctx.beginPath();
-    for (const seg of geo.coastEdges) {
-      if (
-        Math.max(seg.p1.x, seg.p2.x) < vis.minX ||
-        Math.min(seg.p1.x, seg.p2.x) > vis.maxX ||
-        Math.max(seg.p1.y, seg.p2.y) < vis.minY ||
-        Math.min(seg.p1.y, seg.p2.y) > vis.maxY
-      ) {
-        continue;
-      }
-      ctx.moveTo(seg.p1.x, seg.p1.y);
-      ctx.lineTo(seg.p2.x, seg.p2.y);
-    }
-    ctx.stroke();
+    // 4. Smoothed Dual-Tone SHAEF Frontline Border Trace
+    if (frontlineSegments.length > 0) {
+      const chains = chainEdgeSegments(frontlineSegments);
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const chain of chains) {
+        const pts = chaikinSmooth(chain.pts, 2, chain.closed);
+        const first = pts[0];
+        if (first === undefined) continue;
+        ctx.beginPath();
+        ctx.moveTo(first.x, first.y);
+        for (let k = 1; k < pts.length; k += 1) {
+          const pt = pts[k];
+          if (pt !== undefined) ctx.lineTo(pt.x, pt.y);
+        }
+        if (chain.closed) ctx.closePath();
 
-    ctx.strokeStyle = '#2F383F';
-    ctx.lineWidth = 1.45;
-    ctx.beginPath();
-    for (const seg of geo.coastEdges) {
-      if (
-        Math.max(seg.p1.x, seg.p2.x) < vis.minX ||
-        Math.min(seg.p1.x, seg.p2.x) > vis.maxX ||
-        Math.max(seg.p1.y, seg.p2.y) < vis.minY ||
-        Math.min(seg.p1.y, seg.p2.y) > vis.maxY
-      ) {
-        continue;
-      }
-      ctx.moveTo(seg.p1.x, seg.p1.y);
-      ctx.lineTo(seg.p2.x, seg.p2.y);
-    }
-    ctx.stroke();
-    ctx.restore();
+        ctx.strokeStyle = 'rgba(158, 42, 43, 0.22)';
+        ctx.lineWidth = 8.5;
+        ctx.stroke();
 
-    // 7. Symmetric 6-River Network (regular rivers + wide Rhine double-pass)
-    ctx.save();
-    ctx.lineCap = 'round';
-    // Non-Rhine rivers
-    ctx.strokeStyle = '#4F7B9B';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    for (const seg of geo.riverSegments) {
-      if (seg.name === 'rhine') continue;
-      if (
-        Math.max(seg.p1.x, seg.p2.x) < vis.minX ||
-        Math.min(seg.p1.x, seg.p2.x) > vis.maxX ||
-        Math.max(seg.p1.y, seg.p2.y) < vis.minY ||
-        Math.min(seg.p1.y, seg.p2.y) > vis.maxY
-      ) {
-        continue;
+        ctx.strokeStyle = '#9E2A2B';
+        ctx.lineWidth = 2.3;
+        ctx.stroke();
       }
-      ctx.moveTo(seg.p1.x, seg.p1.y);
-      ctx.lineTo(seg.p2.x, seg.p2.y);
+      ctx.restore();
     }
-    ctx.stroke();
 
-    // Rhine outer bank
-    ctx.strokeStyle = '#2D5C82';
-    ctx.lineWidth = 5.2;
-    ctx.beginPath();
-    for (const seg of geo.riverSegments) {
-      if (seg.name !== 'rhine') continue;
-      if (
-        Math.max(seg.p1.x, seg.p2.x) < vis.minX ||
-        Math.min(seg.p1.x, seg.p2.x) > vis.maxX ||
-        Math.max(seg.p1.y, seg.p2.y) < vis.minY ||
-        Math.min(seg.p1.y, seg.p2.y) > vis.maxY
-      ) {
-        continue;
-      }
-      ctx.moveTo(seg.p1.x, seg.p1.y);
-      ctx.lineTo(seg.p2.x, seg.p2.y);
-    }
-    ctx.stroke();
+    ctx.restore(); // End landmass clip
 
-    // Rhine inner current highlight
-    ctx.strokeStyle = '#8CB8D6';
-    ctx.lineWidth = 1.9;
-    ctx.beginPath();
-    for (const seg of geo.riverSegments) {
-      if (seg.name !== 'rhine') continue;
-      if (
-        Math.max(seg.p1.x, seg.p2.x) < vis.minX ||
-        Math.min(seg.p1.x, seg.p2.x) > vis.maxX ||
-        Math.max(seg.p1.y, seg.p2.y) < vis.minY ||
-        Math.min(seg.p1.y, seg.p2.y) > vis.maxY
-      ) {
-        continue;
-      }
-      ctx.moveTo(seg.p1.x, seg.p1.y);
-      ctx.lineTo(seg.p2.x, seg.p2.y);
+    // 5. Dynamic Allied Channel / Mediterranean Supply Sea Lanes
+    const marseilleTile = getHex(hexes, 19, 32);
+    const toulonTile = getHex(hexes, 20, 33);
+    const dragoonLanded = marseilleTile?.owner === 'allies' || toulonTile?.owner === 'allies';
+    drawAlliedSeaSupplyLanes(ctx, view.overlordPlan.landingSite, dragoonLanded, HEX_SIZE);
+
+    // 6. Live Weather Atmosphere Tint (visible on both Terrain and Air & Recon layers)
+    const activeWeatherTint =
+      layer === 'air_recon' ? WEATHER_TINT_AIR[view.weather] : WEATHER_TINT_TERRAIN[view.weather];
+    if (activeWeatherTint !== null) {
+      ctx.fillStyle = activeWeatherTint;
+      ctx.fillRect(vis.minX, vis.minY, vis.maxX - vis.minX, vis.maxY - vis.minY);
     }
-    ctx.stroke();
-    ctx.restore();
+
+    // 7. Zoom-gated Secondary Historical Towns (Carentan, Saint-Lo, Bayeux, Falaise, Remagen, etc.)
+    drawSecondaryHistoricalTowns(ctx, vis, cam.zoom, HEX_SIZE);
 
     // 7b. Rhine Bridges & Remagen Bridge Marker
     for (const bridge of view.rhineBridges) {
@@ -1152,53 +921,8 @@ export function MapViewport(props: MapViewportProps) {
       ctx.restore();
     }
 
-    // 8. Frontline Border Trace (Allies vs Axis shared land edges)
-    ctx.save();
-    ctx.strokeStyle = '#9E2A2B';
-    ctx.lineWidth = 2.2;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    for (let i = 0; i < hexes.length; i += 1) {
-      const tile = hexes[i];
-      if (tile === undefined || tile.owner !== 'allies' || !isPassableTerrain(tile.terrain)) {
-        continue;
-      }
-      const center = geo.centers[i];
-      if (
-        center === undefined ||
-        center.x < vis.minX ||
-        center.x > vis.maxX ||
-        center.y < vis.minY ||
-        center.y > vis.maxY
-      ) {
-        continue;
-      }
-      for (const { coord: nCoord } of getNeighbors(tile)) {
-        const neighbor = getHex(hexes, nCoord.col, nCoord.row);
-        if (
-          neighbor !== undefined &&
-          neighbor.owner === 'axis' &&
-          isPassableTerrain(neighbor.terrain)
-        ) {
-          const edge = getSharedHexEdge(tile, nCoord, HEX_SIZE);
-          if (edge !== null) {
-            ctx.moveTo(edge[0].x, edge[0].y);
-            ctx.lineTo(edge[1].x, edge[1].y);
-          }
-        }
-      }
-    }
-    ctx.stroke();
-    ctx.restore();
-
-    // 9. Layer mode: AIR & RECON umbrellas, missions, weather tint
+    // 9. Layer mode: AIR & RECON umbrellas & missions
     if (layer === 'air_recon') {
-      const wTint = WEATHER_TINT[view.weather];
-      if (wTint !== null) {
-        ctx.fillStyle = wTint;
-        ctx.fillRect(vis.minX, vis.minY, vis.maxX - vis.minX, vis.maxY - vis.minY);
-      }
-
       // 3-hex CAS umbrella rings for Allied Corps with attached air wings
       for (const corps of view.corps) {
         if (corps.side !== 'allies' || corps.attachedAirWings <= 0) continue;
@@ -1415,6 +1139,10 @@ export function MapViewport(props: MapViewportProps) {
       // City or VP Star Emblem
       if (isVp) {
         ctx.save();
+        ctx.fillStyle = 'rgba(62, 58, 52, 0.16)';
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, 10.5, 0, Math.PI * 2);
+        ctx.fill();
         drawStar(ctx, center.x, center.y - 2, 7.2, 3.2);
         ctx.fillStyle = tile.owner === 'allies' ? '#1C355E' : '#FAF7F0';
         ctx.fill();
@@ -1439,12 +1167,12 @@ export function MapViewport(props: MapViewportProps) {
         ctx.strokeStyle = '#1F2326';
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.arc(center.x, center.y, 4.0, 0, Math.PI * 2);
+        ctx.arc(center.x, center.y, 4.4, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = '#1F2326';
         ctx.beginPath();
-        ctx.arc(center.x, center.y, 1.5, 0, Math.PI * 2);
+        ctx.arc(center.x, center.y, 1.7, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
@@ -1487,14 +1215,14 @@ export function MapViewport(props: MapViewportProps) {
           ?.toUpperCase() ?? rawName.toUpperCase();
         ctx.save();
         ctx.font = isVp
-          ? '700 10px Oswald, "Barlow Condensed", system-ui, sans-serif'
-          : '600 8.5px Oswald, "Barlow Condensed", system-ui, sans-serif';
+          ? '700 10.5px Oswald, "Barlow Condensed", system-ui, sans-serif'
+          : '700 8.8px Oswald, "Barlow Condensed", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(245, 241, 230, 0.94)';
-        ctx.lineWidth = 3.0;
-        ctx.fillStyle = isVp ? '#1F2326' : '#3A4046';
+        ctx.strokeStyle = 'rgba(245, 241, 230, 0.96)';
+        ctx.lineWidth = 3.2;
+        ctx.fillStyle = isVp ? '#161A1E' : '#2D3338';
         ctx.strokeText(shortCity, center.x, center.y + 8);
         ctx.fillText(shortCity, center.x, center.y + 8);
         ctx.restore();
@@ -1634,6 +1362,24 @@ export function MapViewport(props: MapViewportProps) {
     }
 
     ctx.restore();
+
+    // 20. Subtle Editorial Paper-Atlas Edge Vignette (screen-space)
+    const minDim = Math.min(vp.width, vp.height);
+    const maxDim = Math.max(vp.width, vp.height);
+    if (minDim > 0 && maxDim > 0) {
+      const vig = ctx.createRadialGradient(
+        vp.width / 2,
+        vp.height / 2,
+        minDim * 0.36,
+        vp.width / 2,
+        vp.height / 2,
+        maxDim * 0.78,
+      );
+      vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      vig.addColorStop(1, 'rgba(31, 35, 38, 0.08)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, vp.width, vp.height);
+    }
   }, []);
 
   const scheduleDraw = useCallback(() => {
@@ -1770,6 +1516,30 @@ export function MapViewport(props: MapViewportProps) {
     drawCanvasNow,
     syncOverlayTransform,
   ]);
+
+  // Re-bake cached Option 2 vector basemap once bundled @fontsource web fonts finish loading
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof document !== 'undefined' && 'fonts' in document) {
+      void document.fonts.ready.then(() => {
+        if (cancelled) return;
+        const { publicView: view, staticGeo: geo } = renderInputsRef.current;
+        if (view.hexes.length > 0) {
+          basemapCanvasRef.current = bakeOption2AtlasBasemap(
+            view.hexes,
+            geo.centers,
+            geo.polygons,
+            geo.atlasGeo,
+            1.75,
+          );
+          drawCanvasNow();
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [drawCanvasNow]);
 
   // Handle external focus requests (e.g., clicking a division chip in Selection Bar)
   useEffect(() => {
@@ -2628,12 +2398,12 @@ export function MapViewport(props: MapViewportProps) {
           ? 'AUTO • DIVS'
           : 'AUTO • CORPS';
 
-  const sectorCaption =
-    activeSector === 'north'
-      ? 'NORTHERN SECTOR'
-      : activeSector === 'south'
-        ? 'SOUTHERN SECTOR'
-        : 'CENTRAL SECTOR';
+  const centerWorld: Point2D = {
+    x: (viewportSize.width / 2 - settledCamera.x) / (settledCamera.zoom > 0 ? settledCamera.zoom : 1),
+    y: (viewportSize.height / 2 - settledCamera.y) / (settledCamera.zoom > 0 ? settledCamera.zoom : 1),
+  };
+  const centerHex = worldToHex(centerWorld, HEX_SIZE) ?? { col: 9, row: 13 };
+  const sectorCaption = getAtlasSectorCaption(centerHex, settledCamera.zoom);
 
   const badgeSize = settledCamera.zoom >= 1.55 ? 24 : settledCamera.zoom >= 1.15 ? 20 : 17;
 
@@ -3141,10 +2911,10 @@ export function MapViewport(props: MapViewportProps) {
         <>
           {/* Cartographic Scale Caption (bottom-left) */}
           <div
-            className="absolute bottom-2 left-2 z-20 pointer-events-none px-1.5 py-1 bg-[var(--bg-paper)]/90 border border-[var(--ink-primary)]/70 rounded-[2px] text-[8.5px] font-semibold uppercase tracking-[0.03em] text-[var(--ink-primary)] max-w-[132px] truncate"
+            className="absolute bottom-2 left-2 z-20 pointer-events-none px-1.5 py-1 bg-[var(--bg-paper)]/92 border border-[var(--ink-primary)]/75 rounded-[2px] text-[8.5px] font-semibold uppercase tracking-[0.03em] text-[var(--ink-primary)] max-w-[calc(100%-164px)] truncate"
             style={{ fontFamily: 'var(--font-mono)' }}
           >
-            {sectorCaption} • {settledCamera.zoom.toFixed(1)}×
+            {sectorCaption}
           </div>
 
           {/* Bottom-Right Controls: Zoom +/- & Layer Mode Toggle (all >= 44x44px) */}
