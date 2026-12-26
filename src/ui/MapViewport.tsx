@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ANTWERP_HEX,
   MAP_COLS,
@@ -35,12 +35,16 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   SEMANTIC_ZOOM_THRESHOLD,
+  TAP_SLOP_MOUSE_PX,
+  TAP_SLOP_TOUCH_PX,
   centerCameraOnHex,
   clampCamera,
+  computePinchCamera,
   getHexPolygonPoints,
   getSectorCamera,
   getSharedHexEdge,
   hexToWorld,
+  isTapDisplacement,
   shouldShowDivisions,
   worldToHex,
   zoomCameraAtPoint,
@@ -160,7 +164,7 @@ const WEATHER_TINT: Readonly<Record<WeatherType, string | null>> = {
   snow_freeze: 'rgba(232, 240, 248, 0.24)',
 };
 
-const DRAG_THRESHOLD_PX = 8;
+const TOUCH_CLICK_DEDUPE_MS = 450;
 const INERTIA_MIN_SPEED = 0.05;
 const INERTIA_FRICTION = 0.91;
 const SECTOR_ZOOM_TARGET = 1.05;
@@ -611,9 +615,13 @@ export function MapViewport(props: MapViewportProps) {
   const pointersRef = useRef<Map<number, Point2D>>(new Map());
   const dragStartRef = useRef<Point2D | null>(null);
   const lastDragPointRef = useRef<Point2D | null>(null);
-  const totalDragDistRef = useRef<number>(0);
+  const isDraggingRef = useRef<boolean>(false);
   const wasPinchingRef = useRef<boolean>(false);
   const suppressClickRef = useRef<boolean>(false);
+  const lastTouchTapAtRef = useRef<number>(0);
+  const downCounterRef = useRef<
+    { readonly kind: 'corps' | 'division'; readonly id: string } | null
+  >(null);
   const velocityRef = useRef<{ vx: number; vy: number; lastTime: number }>({
     vx: 0,
     vy: 0,
@@ -1607,15 +1615,17 @@ export function MapViewport(props: MapViewportProps) {
   const commitCamera = useCallback(
     (nextCam: CameraState) => {
       cameraRef.current = nextCam;
-      settledCameraRef.current = nextCam;
-      setSettledCamera(nextCam);
-      if (overlayRef.current !== null) {
-        overlayRef.current.style.transform = 'none';
-      }
+      setSettledCamera({ ...nextCam });
       scheduleDraw();
     },
     [scheduleDraw],
   );
+
+  // Sync overlay transform immediately after React commits updated counter DOM positions (zero snap-back flicker)
+  useLayoutEffect(() => {
+    settledCameraRef.current = settledCamera;
+    syncOverlayTransform(cameraRef.current);
+  }, [settledCamera, syncOverlayTransform]);
 
   const stopMotionAnimations = useCallback(() => {
     if (inertiaRafRef.current !== null) {
@@ -1830,12 +1840,132 @@ export function MapViewport(props: MapViewportProps) {
     };
   }, [commitCamera, scheduleDraw, stopMotionAnimations]);
 
-  // Pointer Events (1-finger drag + inertia pan, 2-finger pinch-zoom, clean tap hit-testing)
-  const getLocalPoint = (e: React.PointerEvent<HTMLDivElement>): Point2D => {
+  // Block native iOS Safari page pinch-zoom, rubber-band scroll, and pull-to-refresh on the map surface
+  // while preserving 1-finger touch scrolling inside floating chrome (e.g., Odds Preview Strip).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el === null) return;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+        return;
+      }
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('[data-map-chrome="true"]') === null) {
+        e.preventDefault();
+      }
+    };
+
+    const preventSafariGesture = (e: Event) => {
+      e.preventDefault();
+    };
+
+    el.addEventListener('touchstart', handleTouchStart, { passive: false });
+    el.addEventListener('touchmove', handleTouchMove, { passive: false });
+    el.addEventListener('gesturestart', preventSafariGesture, { passive: false });
+    el.addEventListener('gesturechange', preventSafariGesture, { passive: false });
+    el.addEventListener('gestureend', preventSafariGesture, { passive: false });
+
+    return () => {
+      el.removeEventListener('touchstart', handleTouchStart);
+      el.removeEventListener('touchmove', handleTouchMove);
+      el.removeEventListener('gesturestart', preventSafariGesture);
+      el.removeEventListener('gesturechange', preventSafariGesture);
+      el.removeEventListener('gestureend', preventSafariGesture);
+    };
+  }, []);
+
+  // Pointer Events (1-finger drag + inertia pan, 2-finger pinch-zoom, reliable touch tap hit-testing)
+  const getLocalPointFromCoords = (clientX: number, clientY: number): Point2D => {
     const rect = containerRef.current?.getBoundingClientRect();
-    if (rect === undefined) return { x: e.clientX, y: e.clientY };
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    if (rect === undefined) return { x: clientX, y: clientY };
+    return { x: clientX - rect.left, y: clientY - rect.top };
   };
+
+  const getLocalPoint = (e: React.PointerEvent<HTMLDivElement>): Point2D =>
+    getLocalPointFromCoords(e.clientX, e.clientY);
+
+  const extractCounterHit = (
+    target: EventTarget | null,
+  ): { readonly kind: 'corps' | 'division'; readonly id: string } | null => {
+    const el = target instanceof Element ? target : null;
+    const hit = el?.closest('[data-counter-hit="true"]');
+    if (hit === null || hit === undefined) return null;
+    const divId = hit.getAttribute('data-division-id');
+    if (divId !== null && divId.length > 0) {
+      return { kind: 'division', id: divId };
+    }
+    const corpsId = hit.getAttribute('data-corps-id');
+    if (corpsId !== null && corpsId.length > 0) {
+      return { kind: 'corps', id: corpsId };
+    }
+    return null;
+  };
+
+  const activateCorpsCounter = useCallback(
+    (corps: Corps) => {
+      if (isAnyHexPickActive) {
+        onHexTap({ col: corps.col, row: corps.row });
+        return;
+      }
+      if (corps.side === 'axis' && attackableHexKeys.has(hexKey(corps.col, corps.row))) {
+        onHexTap({ col: corps.col, row: corps.row });
+        return;
+      }
+      onSelectCorps(corps.id);
+    },
+    [attackableHexKeys, isAnyHexPickActive, onHexTap, onSelectCorps],
+  );
+
+  const activateDivisionCounter = useCallback(
+    (division: Division) => {
+      if (isAnyHexPickActive) {
+        onHexTap({ col: division.col, row: division.row });
+        return;
+      }
+      if (division.side === 'axis' && attackableHexKeys.has(hexKey(division.col, division.row))) {
+        onHexTap({ col: division.col, row: division.row });
+        return;
+      }
+      // Tapping an already-selected division stacked with another active division on the same hex cycles cleanly
+      if (division.id === selectedDivisionId) {
+        const colocated: Division[] = [];
+        for (const c of publicView.corps) {
+          if (c.side !== division.side) continue;
+          if (c.side === 'axis' && !c.revealedToPlayer) continue;
+          for (const d of c.divisions) {
+            if (isActiveDivision(d) && d.col === division.col && d.row === division.row) {
+              colocated.push(d);
+            }
+          }
+        }
+        if (colocated.length > 1) {
+          const curIdx = colocated.findIndex((d) => d.id === division.id);
+          const nextDiv = colocated[(curIdx + 1) % colocated.length];
+          if (nextDiv !== undefined && nextDiv.id !== division.id) {
+            onSelectDivision(nextDiv.id);
+            return;
+          }
+        }
+      }
+      onSelectDivision(division.id);
+    },
+    [
+      attackableHexKeys,
+      isAnyHexPickActive,
+      onHexTap,
+      onSelectDivision,
+      publicView.corps,
+      selectedDivisionId,
+    ],
+  );
 
   const launchInertia = useCallback(
     (initialVx: number, initialVy: number) => {
@@ -1876,7 +2006,36 @@ export function MapViewport(props: MapViewportProps) {
     [commitCamera, drawCanvasNow, stopMotionAnimations, syncOverlayTransform],
   );
 
+  const resetAllPointers = useCallback(() => {
+    if (pointersRef.current.size === 0) return;
+    const el = containerRef.current;
+    if (el !== null) {
+      for (const pid of pointersRef.current.keys()) {
+        if (el.hasPointerCapture(pid)) {
+          try {
+            el.releasePointerCapture(pid);
+          } catch {
+            // Ignore safely
+          }
+        }
+      }
+    }
+    pointersRef.current.clear();
+    pinchStateRef.current = null;
+    dragStartRef.current = null;
+    lastDragPointRef.current = null;
+    downCounterRef.current = null;
+    isDraggingRef.current = false;
+    wasPinchingRef.current = false;
+    suppressClickRef.current = false;
+    commitCamera(cameraRef.current);
+  }, [commitCamera]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Ignore non-primary mouse buttons (right-click context menu must never wedge pointersRef)
+    if (e.pointerType === 'mouse' && e.button !== 0) {
+      return;
+    }
     // Ignore pointer events originating on floating UI pills / Odds Preview Strip
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest('[data-map-chrome="true"]') !== null) {
@@ -1888,21 +2047,39 @@ export function MapViewport(props: MapViewportProps) {
     pointersRef.current.set(e.pointerId, pt);
 
     if (pointersRef.current.size === 1) {
+      downCounterRef.current = extractCounterHit(e.target);
       dragStartRef.current = pt;
       lastDragPointRef.current = pt;
-      totalDragDistRef.current = 0;
+      isDraggingRef.current = false;
       wasPinchingRef.current = false;
       suppressClickRef.current = false;
       velocityRef.current = { vx: 0, vy: 0, lastTime: performance.now() };
-    } else if (pointersRef.current.size === 2) {
+    } else if (pointersRef.current.size >= 2) {
       wasPinchingRef.current = true;
+      isDraggingRef.current = true;
       suppressClickRef.current = true;
+      downCounterRef.current = null;
+
+      // Capture all active touch pointers so fingers drifting over the viewport edge still finish cleanly
+      const el = containerRef.current;
+      if (el !== null) {
+        for (const pid of pointersRef.current.keys()) {
+          if (!el.hasPointerCapture(pid)) {
+            try {
+              el.setPointerCapture(pid);
+            } catch {
+              // Synthetic or detached pointer id — ignore safely
+            }
+          }
+        }
+      }
+
       const pts = [...pointersRef.current.values()];
       const p0 = pts[0];
       const p1 = pts[1];
       if (p0 !== undefined && p1 !== undefined) {
         pinchStateRef.current = {
-          distance: Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y)),
+          distance: Math.max(12, Math.hypot(p1.x - p0.x, p1.y - p0.y)),
           midpoint: { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 },
         };
       }
@@ -1914,29 +2091,21 @@ export function MapViewport(props: MapViewportProps) {
     const pt = getLocalPoint(e);
     pointersRef.current.set(e.pointerId, pt);
 
-    if (pointersRef.current.size === 2) {
+    if (pointersRef.current.size >= 2) {
       const pts = [...pointersRef.current.values()];
       const p0 = pts[0];
       const p1 = pts[1];
       const prevPinch = pinchStateRef.current;
       if (p0 !== undefined && p1 !== undefined && prevPinch !== null) {
-        const dist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+        const dist = Math.max(12, Math.hypot(p1.x - p0.x, p1.y - p0.y));
         const mid: Point2D = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
-        const panDx = mid.x - prevPinch.midpoint.x;
-        const panDy = mid.y - prevPinch.midpoint.y;
-        const scaleFactor = dist / prevPinch.distance;
 
-        const prevCam = cameraRef.current;
-        const panned = clampCamera(
-          { x: prevCam.x + panDx, y: prevCam.y + panDy, zoom: prevCam.zoom },
-          viewportSize.width,
-          viewportSize.height,
-          HEX_SIZE,
-        );
-        const zoomed = zoomCameraAtPoint(
-          panned,
-          panned.zoom * scaleFactor,
+        const zoomed = computePinchCamera(
+          cameraRef.current,
+          prevPinch.midpoint,
           mid,
+          prevPinch.distance,
+          dist,
           viewportSize.width,
           viewportSize.height,
           HEX_SIZE,
@@ -1959,15 +2128,18 @@ export function MapViewport(props: MapViewportProps) {
       return;
     }
 
-    if (pointersRef.current.size === 1 && lastDragPointRef.current !== null) {
-      const dx = pt.x - lastDragPointRef.current.x;
-      const dy = pt.y - lastDragPointRef.current.y;
-      const stepDist = Math.hypot(dx, dy);
-      totalDragDistRef.current += stepDist;
-      lastDragPointRef.current = pt;
-
-      if (totalDragDistRef.current >= DRAG_THRESHOLD_PX) {
+    if (
+      pointersRef.current.size === 1 &&
+      dragStartRef.current !== null &&
+      lastDragPointRef.current !== null
+    ) {
+      if (!isDraggingRef.current) {
+        if (isTapDisplacement(dragStartRef.current, pt, e.pointerType)) {
+          return;
+        }
+        isDraggingRef.current = true;
         suppressClickRef.current = true;
+        downCounterRef.current = null;
         if (containerRef.current !== null && !containerRef.current.hasPointerCapture(e.pointerId)) {
           try {
             containerRef.current.setPointerCapture(e.pointerId);
@@ -1975,59 +2147,149 @@ export function MapViewport(props: MapViewportProps) {
             // Synthetic or detached pointer id — ignore safely
           }
         }
-        const prevCam = cameraRef.current;
-        const nextCam = clampCamera(
-          { x: prevCam.x + dx, y: prevCam.y + dy, zoom: prevCam.zoom },
-          viewportSize.width,
-          viewportSize.height,
-          HEX_SIZE,
-        );
-        cameraRef.current = nextCam;
-        scheduleDraw();
+        // Apply only excess movement past the tap-slop deadzone so panning starts smoothly without a snap
+        const rawDx = pt.x - dragStartRef.current.x;
+        const rawDy = pt.y - dragStartRef.current.y;
+        const distFromStart = Math.hypot(rawDx, rawDy);
+        const slop = e.pointerType === 'touch' ? TAP_SLOP_TOUCH_PX : TAP_SLOP_MOUSE_PX;
+        const ratio = distFromStart > 0 ? Math.max(0, distFromStart - slop) / distFromStart : 0;
+        const excessDx = rawDx * ratio;
+        const excessDy = rawDy * ratio;
+        lastDragPointRef.current = pt;
 
         const now = performance.now();
-        const dt = Math.max(4, now - velocityRef.current.lastTime);
-        const instVx = dx / dt;
-        const instVy = dy / dt;
-        velocityRef.current = {
-          vx: velocityRef.current.vx * 0.45 + instVx * 0.55,
-          vy: velocityRef.current.vy * 0.45 + instVy * 0.55,
-          lastTime: now,
-        };
+        if (excessDx !== 0 || excessDy !== 0) {
+          const prevCam = cameraRef.current;
+          const nextCam = clampCamera(
+            { x: prevCam.x + excessDx, y: prevCam.y + excessDy, zoom: prevCam.zoom },
+            viewportSize.width,
+            viewportSize.height,
+            HEX_SIZE,
+          );
+          cameraRef.current = nextCam;
+          scheduleDraw();
+          const dt = Math.max(4, now - velocityRef.current.lastTime);
+          velocityRef.current = { vx: excessDx / dt, vy: excessDy / dt, lastTime: now };
+        } else {
+          velocityRef.current = { vx: 0, vy: 0, lastTime: now };
+        }
+        return;
       }
+
+      const dx = pt.x - lastDragPointRef.current.x;
+      const dy = pt.y - lastDragPointRef.current.y;
+      lastDragPointRef.current = pt;
+
+      const prevCam = cameraRef.current;
+      const nextCam = clampCamera(
+        { x: prevCam.x + dx, y: prevCam.y + dy, zoom: prevCam.zoom },
+        viewportSize.width,
+        viewportSize.height,
+        HEX_SIZE,
+      );
+      cameraRef.current = nextCam;
+      scheduleDraw();
+
+      const now = performance.now();
+      const dt = Math.max(4, now - velocityRef.current.lastTime);
+      const instVx = dx / dt;
+      const instVy = dy / dt;
+      velocityRef.current = {
+        vx: velocityRef.current.vx * 0.45 + instVx * 0.55,
+        vy: velocityRef.current.vy * 0.45 + instVy * 0.55,
+        lastTime: now,
+      };
     }
   };
 
-  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!pointersRef.current.has(e.pointerId)) return;
-    const pt = getLocalPoint(e);
-    pointersRef.current.delete(e.pointerId);
+  const finalizePointerEnd = (
+    pointerId: number,
+    pointerType: string,
+    clientX: number,
+    clientY: number,
+    isPointerUp: boolean,
+    target: EventTarget | null,
+  ) => {
+    if (!pointersRef.current.has(pointerId)) return;
+    const pt = getLocalPointFromCoords(clientX, clientY);
+    pointersRef.current.delete(pointerId);
 
-    if (containerRef.current !== null && containerRef.current.hasPointerCapture(e.pointerId)) {
+    if (containerRef.current !== null && containerRef.current.hasPointerCapture(pointerId)) {
       try {
-        containerRef.current.releasePointerCapture(e.pointerId);
+        containerRef.current.releasePointerCapture(pointerId);
       } catch {
         // Ignore safely
       }
     }
 
+    if (pointersRef.current.size >= 2) {
+      // Seamless 3+ -> 2 finger transition
+      const pts = [...pointersRef.current.values()];
+      const p0 = pts[0];
+      const p1 = pts[1];
+      if (p0 !== undefined && p1 !== undefined) {
+        pinchStateRef.current = {
+          distance: Math.max(12, Math.hypot(p1.x - p0.x, p1.y - p0.y)),
+          midpoint: { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 },
+        };
+      }
+      return;
+    }
+
     if (pointersRef.current.size === 1) {
-      // Transition from 2-finger pinch back to 1-finger pan cleanly
+      // Transition cleanly from 2-finger pinch back to 1-finger pan with zero jump or phantom inertia
       const remaining = [...pointersRef.current.values()][0] ?? null;
+      dragStartRef.current = remaining;
       lastDragPointRef.current = remaining;
+      isDraggingRef.current = true;
       pinchStateRef.current = null;
+      velocityRef.current = { vx: 0, vy: 0, lastTime: performance.now() };
       commitCamera(cameraRef.current);
       return;
     }
 
     if (pointersRef.current.size === 0) {
       pinchStateRef.current = null;
-      const wasTap = !wasPinchingRef.current && totalDragDistRef.current < DRAG_THRESHOLD_PX;
+      const wasTap =
+        isPointerUp &&
+        !wasPinchingRef.current &&
+        !isDraggingRef.current &&
+        (dragStartRef.current === null || isTapDisplacement(dragStartRef.current, pt, pointerType));
 
-      if (wasTap && e.type === 'pointerup') {
-        const targetEl = e.target as HTMLElement | null;
-        const tappedCounter = targetEl?.closest('[data-counter-hit="true"]') !== null;
-        if (!tappedCounter) {
+      const downHit = downCounterRef.current;
+
+      if (wasTap) {
+        const resolvedCounterHit = downHit ?? extractCounterHit(target);
+        if (pointerType !== 'mouse') {
+          // Resolve touch/pen taps immediately on pointerup (eliminates dropped iOS/Android clicks & 300ms delay)
+          lastTouchTapAtRef.current = performance.now();
+          if (resolvedCounterHit !== null) {
+            if (resolvedCounterHit.kind === 'division') {
+              const found = divisionLookup.get(resolvedCounterHit.id);
+              if (found !== undefined) {
+                activateDivisionCounter(found.division);
+              }
+            } else {
+              const found = corpsById.get(resolvedCounterHit.id);
+              if (found !== undefined) {
+                activateCorpsCounter(found);
+              }
+            }
+          } else {
+            const cam = cameraRef.current;
+            const worldPt: Point2D = {
+              x: (pt.x - cam.x) / cam.zoom,
+              y: (pt.y - cam.y) / cam.zoom,
+            };
+            const hexCoord = worldToHex(worldPt, HEX_SIZE);
+            if (hexCoord !== null) {
+              onHexTap(hexCoord);
+            } else {
+              onClearSelection();
+            }
+          }
+        } else if (resolvedCounterHit === null) {
+          // Mouse tap on open hex (mouse counter taps continue cleanly through React onClick)
           const cam = cameraRef.current;
           const worldPt: Point2D = {
             x: (pt.x - cam.x) / cam.zoom,
@@ -2040,7 +2302,7 @@ export function MapViewport(props: MapViewportProps) {
             onClearSelection();
           }
         }
-      } else {
+      } else if (isPointerUp) {
         const speed = Math.hypot(velocityRef.current.vx, velocityRef.current.vy);
         const recentlyMoved = performance.now() - velocityRef.current.lastTime < 90;
         if (recentlyMoved && speed > 0.14 && !wasPinchingRef.current) {
@@ -2048,15 +2310,67 @@ export function MapViewport(props: MapViewportProps) {
         } else {
           commitCamera(cameraRef.current);
         }
+      } else {
+        commitCamera(cameraRef.current);
       }
 
       dragStartRef.current = null;
       lastDragPointRef.current = null;
+      downCounterRef.current = null;
+      isDraggingRef.current = false;
+      wasPinchingRef.current = false;
       window.requestAnimationFrame(() => {
         suppressClickRef.current = false;
       });
     }
   };
+
+  const finalizePointerEndRef = useRef(finalizePointerEnd);
+  finalizePointerEndRef.current = finalizePointerEnd;
+
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    finalizePointerEnd(
+      e.pointerId,
+      e.pointerType,
+      e.clientX,
+      e.clientY,
+      e.type === 'pointerup',
+      e.target,
+    );
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    // If capture is forcibly lost while pointer is still tracked (e.g., OS gesture), clean up safely
+    if (pointersRef.current.has(e.pointerId)) {
+      finalizePointerEnd(e.pointerId, e.pointerType, e.clientX, e.clientY, false, e.target);
+    }
+  };
+
+  // Window-level safety listeners so a finger lifted outside the map or a tab blur can NEVER wedge pointersRef
+  useEffect(() => {
+    const onWinPointerEnd = (e: PointerEvent) => {
+      if (!pointersRef.current.has(e.pointerId)) return;
+      finalizePointerEndRef.current(
+        e.pointerId,
+        e.pointerType,
+        e.clientX,
+        e.clientY,
+        e.type === 'pointerup',
+        e.target,
+      );
+    };
+    const onWinBlur = () => {
+      resetAllPointers();
+    };
+    window.addEventListener('pointerup', onWinPointerEnd);
+    window.addEventListener('pointercancel', onWinPointerEnd);
+    window.addEventListener('blur', onWinBlur);
+    return () => {
+      window.removeEventListener('pointerup', onWinPointerEnd);
+      window.removeEventListener('pointercancel', onWinPointerEnd);
+      window.removeEventListener('blur', onWinBlur);
+    };
+  }, [resetAllPointers]);
 
   // Floating HUD Control Handlers
   const handleCycleLens = () => {
@@ -2220,29 +2534,15 @@ export function MapViewport(props: MapViewportProps) {
   const handleCounterCorpsClick = (e: React.MouseEvent, corps: Corps) => {
     e.stopPropagation();
     if (suppressClickRef.current) return;
-    if (isAnyHexPickActive) {
-      onHexTap({ col: corps.col, row: corps.row });
-      return;
-    }
-    if (corps.side === 'axis' && attackableHexKeys.has(hexKey(corps.col, corps.row))) {
-      onHexTap({ col: corps.col, row: corps.row });
-      return;
-    }
-    onSelectCorps(corps.id);
+    if (performance.now() - lastTouchTapAtRef.current < TOUCH_CLICK_DEDUPE_MS) return;
+    activateCorpsCounter(corps);
   };
 
   const handleCounterDivisionClick = (e: React.MouseEvent, division: Division) => {
     e.stopPropagation();
     if (suppressClickRef.current) return;
-    if (isAnyHexPickActive) {
-      onHexTap({ col: division.col, row: division.row });
-      return;
-    }
-    if (division.side === 'axis' && attackableHexKeys.has(hexKey(division.col, division.row))) {
-      onHexTap({ col: division.col, row: division.row });
-      return;
-    }
-    onSelectDivision(division.id);
+    if (performance.now() - lastTouchTapAtRef.current < TOUCH_CLICK_DEDUPE_MS) return;
+    activateDivisionCounter(division);
   };
 
   const lensLabel =
@@ -2268,10 +2568,13 @@ export function MapViewport(props: MapViewportProps) {
       ref={containerRef}
       data-testid="map-viewport"
       className="relative flex-1 min-h-0 w-full overflow-hidden touch-none select-none bg-[var(--bg-map-sea)]"
+      style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUpOrCancel}
       onPointerCancel={handlePointerUpOrCancel}
+      onLostPointerCapture={handleLostPointerCapture}
+      onContextMenu={(e) => e.preventDefault()}
     >
       {/* Layer 1: HiDPI Cartographic Canvas */}
       <canvas
@@ -2298,11 +2601,21 @@ export function MapViewport(props: MapViewportProps) {
               return (
                 <div
                   key={`hq-${corps.id}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${corps.name} HQ`}
                   data-counter-hit="true"
                   data-corps-id={corps.id}
+                  draggable={false}
                   onClick={(e) => handleCounterCorpsClick(e, corps)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      activateCorpsCounter(corps);
+                    }
+                  }}
                   title={`${corps.name} HQ (${corps.commanderName})`}
-                  className={`absolute pointer-events-auto cursor-pointer flex items-center gap-0.5 px-1 py-[1px] rounded-[2px] border-[1.5px] transition-shadow ${
+                  className={`absolute pointer-events-auto cursor-pointer touch-none select-none flex items-center justify-center gap-0.5 min-w-[34px] min-h-[24px] px-1.5 py-0.5 rounded-[2px] border-[1.5px] transition-shadow active:brightness-110 ${
                     isSelected
                       ? 'border-[var(--accent-crimson)] ring-2 ring-[var(--accent-crimson)]/50 z-30'
                       : isEnemyAttackable
@@ -2315,9 +2628,10 @@ export function MapViewport(props: MapViewportProps) {
                     transform: 'translate(-50%, -50%)',
                     backgroundColor: bgFill,
                     boxShadow: '1px 1px 0 #1F2326',
+                    WebkitTouchCallout: 'none',
                   }}
                 >
-                  <UnitInsignia insigniaId={corps.insigniaId} size={12} className="shrink-0" />
+                  <UnitInsignia insigniaId={corps.insigniaId} size={13} className="shrink-0" />
                   <span
                     className="text-[7.5px] font-bold leading-none text-[#FAF7F0] tracking-tight whitespace-nowrap"
                     style={{ fontFamily: 'var(--font-mono)' }}
@@ -2332,11 +2646,21 @@ export function MapViewport(props: MapViewportProps) {
             return (
               <div
                 key={`hq-${corps.id}`}
+                role="button"
+                tabIndex={0}
+                aria-label={`${corps.name} HQ`}
                 data-counter-hit="true"
                 data-corps-id={corps.id}
+                draggable={false}
                 onClick={(e) => handleCounterCorpsClick(e, corps)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    activateCorpsCounter(corps);
+                  }
+                }}
                 title={`${corps.name} — ${corps.commanderName}`}
-                className={`absolute pointer-events-auto cursor-pointer flex flex-col items-center rounded-[2px] border-[1.5px] px-1 py-0.5 ${
+                className={`absolute pointer-events-auto cursor-pointer touch-none select-none flex flex-col items-center rounded-[2px] border-[1.5px] px-1 py-0.5 active:brightness-110 ${
                   isSelected
                     ? 'border-[var(--accent-crimson)] ring-2 ring-[var(--accent-crimson)]/45 z-30'
                     : isEnemyAttackable
@@ -2350,6 +2674,7 @@ export function MapViewport(props: MapViewportProps) {
                   backgroundColor: bgFill,
                   minWidth: settledCamera.zoom >= 1.1 ? '44px' : '38px',
                   boxShadow: '1.5px 1.5px 0 rgba(31,35,38,0.65)',
+                  WebkitTouchCallout: 'none',
                 }}
               >
                 <div className="flex items-center gap-0.5">
@@ -2429,11 +2754,21 @@ export function MapViewport(props: MapViewportProps) {
             return (
               <div
                 key={`div-${division.id}`}
+                role="button"
+                tabIndex={0}
+                aria-label={division.name}
                 data-counter-hit="true"
                 data-division-id={division.id}
+                draggable={false}
                 onClick={(e) => handleCounterDivisionClick(e, division)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    activateDivisionCounter(division);
+                  }
+                }}
                 title={`${division.name} [${division.attackBase}-${division.defenseBase}-${division.moveBase}]`}
-                className={`absolute pointer-events-auto cursor-pointer flex flex-col items-center rounded-[2px] border-[1.5px] overflow-hidden ${
+                className={`absolute pointer-events-auto cursor-pointer touch-none select-none flex flex-col items-center rounded-[2px] border-[1.5px] overflow-hidden active:brightness-95 ${
                   isSelected
                     ? 'border-[var(--accent-crimson)] ring-2 ring-[var(--accent-crimson)]/45 z-30'
                     : isEnemyAttackable
@@ -2448,6 +2783,7 @@ export function MapViewport(props: MapViewportProps) {
                   backgroundColor: isAxis ? '#393E43' : '#FAF7F0',
                   boxShadow: '1.5px 1.5px 0 rgba(31,35,38,0.55)',
                   zIndex: isSelected ? 35 : 12 + stackIndex,
+                  WebkitTouchCallout: 'none',
                 }}
               >
                 {/* Top Name Header */}
@@ -2758,7 +3094,7 @@ export function MapViewport(props: MapViewportProps) {
         <div
           data-map-chrome="true"
           data-testid="odds-preview-strip"
-          className="absolute bottom-2 left-2 right-2 z-40 max-h-[calc(100%-16px)] overflow-y-auto bg-[var(--bg-card)] border-[1.5px] border-[var(--accent-crimson)] rounded-[2px] p-2.5 flex flex-col gap-2"
+          className="absolute bottom-2 left-2 right-2 z-40 max-h-[calc(100%-16px)] overflow-y-auto touch-pan-y overscroll-contain bg-[var(--bg-card)] border-[1.5px] border-[var(--accent-crimson)] rounded-[2px] p-2.5 flex flex-col gap-2"
           style={{ boxShadow: '2px 2px 0 #1F2326' }}
         >
           {/* Header: Target Hex & Live Odds Ratio */}

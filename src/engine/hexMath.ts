@@ -999,13 +999,8 @@ export function getSupplyStepCost(
 
 export function getSupplyTraceRange(state: CampaignState, side: Side): number {
   let range: number = BASE_SUPPLY_RANGE;
-  if (side === 'allies') {
-    if (state.staff.g4_logistics === 'g4_lee') {
-      range *= 1.15;
-    }
-    if (state.finalPushSupplyBuffer) {
-      range += 1.0;
-    }
+  if (side === 'allies' && state.finalPushSupplyBuffer) {
+    range += 1.0;
   }
   return range;
 }

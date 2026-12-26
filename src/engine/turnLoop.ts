@@ -110,6 +110,7 @@ import {
   tryTriggerBodenplatte,
   validateShippingMix,
 } from './dispatches.ts';
+import { runObWestAi } from './aiObWest.ts';
 import { buildWesternFrontMap } from '../data/mapWesternFront.ts';
 import {
   ALLIED_LANDING_DEPLOYMENTS,
@@ -119,14 +120,11 @@ import {
 } from '../data/oobAllies.ts';
 import { buildAxisReinforcementWaves, buildAxisTurn1Corps } from '../data/oobAxis.ts';
 import {
-  STAFF_SWAP_QUARTER_TURNS,
-  STAFF_SWAP_WASHINGTON_TRUST_COST,
-  getStaffOfficer,
   isValidStaffSelection,
   resolveStaffModifiers,
 } from '../data/staffRoster.ts';
 
-export { previewCombatOdds };
+export { previewCombatOdds, runObWestAi };
 
 // ---------------------------------------------------------------------------
 // Public Interfaces & Constants
@@ -1997,63 +1995,12 @@ export function applyOrder(
     }
 
     case 'REPLACE_STAFF': {
-      const officer = getStaffOfficer(order.slot, order.optionId);
-      if (officer === undefined) {
-        return {
-          ok: false,
-          state,
-          events: [],
-          error: `Officer '${String(order.optionId)}' is not valid for slot '${String(order.slot)}'`,
-        };
-      }
-      if (next.staff[order.slot] === order.optionId) {
-        return {
-          ok: false,
-          state,
-          events: [],
-          error: `Officer '${officer.name}' already holds slot '${order.slot}'`,
-        };
-      }
-      if (
-        next.lastStaffSwapTurn !== null &&
-        next.turn < next.lastStaffSwapTurn + STAFF_SWAP_QUARTER_TURNS
-      ) {
-        return {
-          ok: false,
-          state,
-          events: [],
-          error: 'General Staff officers may only be replaced once per quarter (12 turns)',
-        };
-      }
-
-      const previousOptionId = next.staff[order.slot];
-      const updatedStaff = {
-        ...next.staff,
-        [order.slot]: order.optionId,
+      return {
+        ok: false,
+        state,
+        events: [],
+        error: 'SHAEF General Staff appointments are fixed historical officers and cannot be swapped.',
       };
-      if (!isValidStaffSelection(updatedStaff)) {
-        return { ok: false, state, events: [], error: 'Resulting staff selection is invalid' };
-      }
-      next.staff = updatedStaff;
-      next.lastStaffSwapTurn = next.turn;
-      adjustStakeholderTrust(next, 'washington', -STAFF_SWAP_WASHINGTON_TRUST_COST);
-
-      next.battleLog.push(
-        `SHAEF General Staff reshuffled: ${officer.name} appointed to ${officer.roleTitle}.`,
-      );
-      events.push({
-        turn: next.turn,
-        phase: next.phase,
-        type: 'STAFF_REPLACED',
-        payload: {
-          slot: order.slot,
-          previousOptionId,
-          newOptionId: order.optionId,
-        },
-      });
-      refreshFogOfWar(next);
-      finalizeImmediateOutcomeIfCollapsed(next, events);
-      break;
     }
 
     case 'SET_POSTURE': {
@@ -3792,9 +3739,12 @@ export function endTurn(state: CampaignState, options?: TurnExecutionOptions): E
   // Step 3: UPDATE_SUPPLY_AND_POCKETS (Scheldt/Antwerp, Dijkstra BFS, fuel drifts, pockets)
   updateSupplyAndLogisticsPoolStep(next, commandAiResult.fuelAllocationDrifts, events);
 
-  // Step 4: RUN_OB_WEST_AI (injectable AxisAiRunner, defaulting to defaultM1AxisAiRunner)
+  // Step 4: RUN_OB_WEST_AI (injectable AxisAiRunner, defaulting to M4 runObWestAi)
   next.phase = 'AI_AND_ADVANCE';
-  const aiRunner = options?.axisAiRunner ?? defaultM1AxisAiRunner;
+  const aiRunner = options?.axisAiRunner ?? runObWestAi;
+  if (aiRunner === runObWestAi) {
+    spawnScheduledWavesForSide(next, dataPack, 'axis', events);
+  }
   events.push(...aiRunner(next, rng, dataPack));
 
   // Step 5: ADVANCE_CALENDAR_AND_WEATHER (calendar, Mulberry restoration, waves, weather, air, delayed visit)

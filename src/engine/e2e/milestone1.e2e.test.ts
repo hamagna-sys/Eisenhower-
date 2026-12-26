@@ -763,17 +763,13 @@ describe('E2E Suite 3: Mid-Campaign Save/Deserialize Round-Trip & Security', () 
 // ---------------------------------------------------------------------------
 
 describe('E2E Suite 4: End-to-End Milestone 1 Mechanics', () => {
-  it('exercises full 5-phase OrderPacket gameplay, g3_spearhead multi-step exploitation movement, and immutable invalid-order rejection', () => {
+  it('exercises full 5-phase OrderPacket gameplay, carried negative-mpSpent multi-step movement, and immutable invalid-order rejection', () => {
     const plan: OverlordPlan = {
       landingSite: 'normandy',
       commitDragoon: true,
       launchDate: '1944-06-19',
     };
-    let state = createCampaignState(
-      plan,
-      { ...HISTORICAL_DEFAULT_STAFF, g3_ops: 'g3_spearhead' },
-      7777,
-    );
+    let state = createCampaignState(plan, HISTORICAL_DEFAULT_STAFF, 7777);
 
     // Reject OPERATIONAL order in BRIEFING without mutating input state
     const initHash = computeStateHash(state);
@@ -858,17 +854,12 @@ describe('E2E Suite 4: End-to-End Milestone 1 Mechanics', () => {
     assert.equal(endOrder.state.axisInternal.g2SurpriseDelay, true);
     assertTurnInvariants(endOrder.state, 'mechanics-turn2');
 
-    // Verify g3_spearhead armored division starting with mpSpent = -1 can move MULTIPLE steps
+    // Verify armored division starting with mpSpent = -1 can move MULTIPLE steps
     // (step 1 moves mpSpent from -1 -> 0; step 2 must NOT be falsely blocked as De Gaulle directive!)
     const spearPack = buildDefaultCampaignDataPack('normandy', '1944-06-19');
-    const spearState0 = createCampaignState(
-      plan,
-      { ...HISTORICAL_DEFAULT_STAFF, g3_ops: 'g3_spearhead' },
-      4242,
-      spearPack,
-    );
+    const spearState0 = createCampaignState(plan, HISTORICAL_DEFAULT_STAFF, 4242, spearPack);
     const spearOps = advanceThroughBriefingAndLogistics(spearState0);
-    // Use div_2_arm_us (moveBase 5): simulate earned Spearhead exploitation bonus (-1 mpSpent)
+    // Use div_2_arm_us (moveBase 5): simulate negative mpSpent carry
     const spearClone = deserializeSave(serializeSave(spearOps)).state;
     const vCorps = spearClone.corps.find((c) => c.id === 'corps_v_us');
     const armDiv = vCorps?.divisions.find((d) => d.id === 'div_2_arm_us');
@@ -905,7 +896,7 @@ describe('E2E Suite 4: End-to-End Milestone 1 Mechanics', () => {
     assert.equal(
       step2.ok,
       true,
-      `g3_spearhead division with 5 MP left must not be blocked after 1-MP move: ${step2.error ?? ''}`,
+      `Armored division with 5 MP left must not be blocked after 1-MP move from mpSpent=-1: ${step2.error ?? ''}`,
     );
   });
 
@@ -1205,18 +1196,46 @@ describe('E2E Suite 4: End-to-End Milestone 1 Mechanics', () => {
       assert.equal(evaluateVictoryConditions(stalled).status, 'sudden_defeat');
     }
 
-    // 3. Sudden Defeat: Washington Political Collapse (via REPLACE_STAFF dropping Washington to 0)
+    // 3. Sudden Defeat: Washington Political Collapse (via REPLY_DISPATCH dropping Washington to 0; REPLACE_STAFF rejected)
     const collapseState = makeStateWithVpCities('1944-06-06', [PARIS_HEX]);
     collapseState.hiddenRelationships.commanders.washington.trustLevel = 10;
     const cmdCollapse = applyOrder(collapseState, { type: 'ADVANCE_PHASE', side: 'allies' });
     assert.equal(cmdCollapse.ok, true);
-    const collapseRes = applyOrder(cmdCollapse.state, {
+    const staffSwapBlocked = applyOrder(cmdCollapse.state, {
       type: 'REPLACE_STAFF',
       side: 'allies',
       slot: 'g3_ops',
       optionId: 'g3_spearhead',
     });
-    assert.equal(collapseRes.ok, true);
+    assert.equal(staffSwapBlocked.ok, false);
+
+    collapseState.dispatches.push({
+      instanceId: 'e2e_inf_shortage_collapse',
+      id: 'infantry_shortage',
+      turnReceived: collapseState.turn,
+      dateISO: collapseState.dateISO,
+      from: 'G-1 PERSONNEL',
+      priority: 'URGENT',
+      subject: 'RIFLE COMPANY STRENGTH BELOW SUSTAINABLE FLOOR',
+      body: 'Average active Allied divisional strength has fallen below 65%.',
+      requiresReply: true,
+      resolved: false,
+      options: [
+        {
+          id: 'request_us_draft',
+          label: 'HOLD & REQUEST US DRAFT',
+          effectSummary: 'Schedules emergency levy; draws down political goodwill in Washington.',
+          applyEffectKey: 'infantry_shortage:request_us_draft',
+        },
+      ],
+    });
+    const collapseRes = applyOrder(collapseState, {
+      type: 'REPLY_DISPATCH',
+      side: 'allies',
+      instanceId: 'e2e_inf_shortage_collapse',
+      optionId: 'request_us_draft',
+    });
+    assert.equal(collapseRes.ok, true, collapseRes.error);
     assert.equal(collapseRes.state.outcome.status, 'sudden_defeat');
     assertZeroTrustLeaks(collapseRes.state, 'sudden-defeat-collapse');
 

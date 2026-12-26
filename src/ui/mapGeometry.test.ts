@@ -21,13 +21,17 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   SEMANTIC_ZOOM_THRESHOLD,
+  TAP_SLOP_MOUSE_PX,
+  TAP_SLOP_TOUCH_PX,
   centerCameraOnHex,
   clampCamera,
+  computePinchCamera,
   getHexPolygonPoints,
   getMapWorldBounds,
   getSectorCamera,
   getSharedHexEdge,
   hexToWorld,
+  isTapDisplacement,
   shouldShowDivisions,
   worldToHex,
   zoomCameraAtPoint,
@@ -404,6 +408,55 @@ describe('mapGeometry — camera clamping, focal zoom, sector jumps & semantic z
     assert.equal(shouldShowDivisions(SEMANTIC_ZOOM_THRESHOLD, 'auto', null), true);
     assert.equal(shouldShowDivisions(1.8, 'auto', null), true);
     assert.equal(shouldShowDivisions(0.85, 'auto', 'corps_vii_us'), true);
+  });
+
+  it('distinguishes coarse touch vs fine mouse tap slop and guards non-finite coordinates', () => {
+    assert.equal(TAP_SLOP_TOUCH_PX, 14);
+    assert.equal(TAP_SLOP_MOUSE_PX, 7);
+
+    const origin: Point2D = { x: 100, y: 200 };
+    // Normal mobile thumb wobble (10px) stays a tap for touch, but begins drag for mouse
+    assert.equal(isTapDisplacement(origin, { x: 106, y: 208 }, 'touch'), true);
+    assert.equal(isTapDisplacement(origin, { x: 106, y: 208 }, 'mouse'), false);
+    // Boundary thresholds
+    assert.equal(isTapDisplacement(origin, { x: 113.9, y: 200 }, 'touch'), true);
+    assert.equal(isTapDisplacement(origin, { x: 114, y: 200 }, 'touch'), false);
+    assert.equal(isTapDisplacement(origin, { x: 106.9, y: 200 }, 'mouse'), true);
+    assert.equal(isTapDisplacement(origin, { x: 107, y: 200 }, 'mouse'), false);
+    // Non-finite fails closed
+    assert.equal(isTapDisplacement(origin, { x: Number.NaN, y: 200 }, 'touch'), false);
+    assert.equal(isTapDisplacement({ x: Number.POSITIVE_INFINITY, y: 0 }, origin, 'touch'), false);
+  });
+
+  it('anchors focal world point smoothly across simultaneous pinch-zoom and midpoint pan in computePinchCamera', () => {
+    const startCam = centerCameraOnHex(PARIS_HEX, MOBILE_W, MOBILE_H, 1.15);
+    const prevMid: Point2D = { x: 180, y: 310 };
+    const nextMid: Point2D = { x: 205, y: 340 };
+    const worldUnderPrevMid: Point2D = {
+      x: (prevMid.x - startCam.x) / startCam.zoom,
+      y: (prevMid.y - startCam.y) / startCam.zoom,
+    };
+
+    // Spread fingers from 80px -> 120px (1.5x zoom) while moving midpoint by (+25, +30)
+    const pinchedIn = computePinchCamera(startCam, prevMid, nextMid, 80, 120, MOBILE_W, MOBILE_H);
+    assert.ok(Math.abs(pinchedIn.zoom - 1.15 * 1.5) < EPS);
+    const screenAfter: Point2D = {
+      x: worldUnderPrevMid.x * pinchedIn.zoom + pinchedIn.x,
+      y: worldUnderPrevMid.y * pinchedIn.zoom + pinchedIn.y,
+    };
+    assert.ok(
+      dist(screenAfter, nextMid) < EPS,
+      `Pinch focal point drifted: expected (${nextMid.x},${nextMid.y}), got (${screenAfter.x},${screenAfter.y})`,
+    );
+
+    // Extreme pinch clamp and zero-distance NaN safety
+    const extremeOut = computePinchCamera(startCam, prevMid, nextMid, 200, 0, MOBILE_W, MOBILE_H);
+    assert.equal(extremeOut.zoom, MIN_ZOOM);
+    assert.equal(Number.isFinite(extremeOut.x) && Number.isFinite(extremeOut.y), true);
+
+    const extremeIn = computePinchCamera(startCam, prevMid, nextMid, 10, 500, MOBILE_W, MOBILE_H);
+    assert.equal(extremeIn.zoom, MAX_ZOOM);
+    assert.equal(Number.isFinite(extremeIn.x) && Number.isFinite(extremeIn.y), true);
   });
 });
 

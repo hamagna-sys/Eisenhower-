@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react';
 import { ANTWERP_HEX } from '../engine/types.ts';
 import type {
+  CommanderPortraitId,
   DispatchMessage,
   DispatchPriority,
   PublicCampaignView,
@@ -12,7 +13,7 @@ import type {
   WeatherType,
 } from '../engine/types.ts';
 import { getHex, isScheldtCleared } from '../engine/hexMath.ts';
-import { DISPATCH_SENDER_PORTRAITS } from '../data/staffRoster.ts';
+import { DISPATCH_SENDER_PORTRAITS, getStaffOfficer } from '../data/staffRoster.ts';
 import { CommanderPortrait } from './CommanderPortrait.tsx';
 import { FiveStarRing } from './UnitInsignia.tsx';
 
@@ -289,7 +290,7 @@ export function SitrepModal({ view, onClose, onReplyDispatch }: SitrepModalProps
         )}
 
         {/* Scrollable Dossier Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 flex flex-col gap-3">
+        <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-contain p-2.5 flex flex-col gap-3">
           {/* Victory / Defeat Banner when campaign has ended */}
           {view.outcome.status !== 'in_progress' && (
             <section
@@ -455,7 +456,27 @@ export function SitrepModal({ view, onClose, onReplyDispatch }: SitrepModalProps
             ) : (
               orderedDispatches.map((dispatch) => {
                 const isActionablePending = dispatch.requiresReply && !dispatch.resolved;
-                const portraitId = DISPATCH_SENDER_PORTRAITS[dispatch.id];
+                const portraitId: CommanderPortraitId = (() => {
+                  if (dispatch.id === 'infantry_shortage') {
+                    return (
+                      getStaffOfficer('g1_personnel', view.staff.g1_personnel)?.portraitId ??
+                      DISPATCH_SENDER_PORTRAITS[dispatch.id]
+                    );
+                  }
+                  if (dispatch.id === 'ultra_panzer_buildup' || dispatch.id === 'westwall_alert') {
+                    return (
+                      getStaffOfficer('g2_intel', view.staff.g2_intel)?.portraitId ??
+                      DISPATCH_SENDER_PORTRAITS[dispatch.id]
+                    );
+                  }
+                  if (dispatch.id === 'shell_ration' || dispatch.id === 'winter_alert') {
+                    return (
+                      getStaffOfficer('g4_logistics', view.staff.g4_logistics)?.portraitId ??
+                      DISPATCH_SENDER_PORTRAITS[dispatch.id]
+                    );
+                  }
+                  return DISPATCH_SENDER_PORTRAITS[dispatch.id];
+                })();
                 return (
                   <article
                     key={dispatch.instanceId}
@@ -600,7 +621,7 @@ export function SitrepModal({ view, onClose, onReplyDispatch }: SitrepModalProps
                     No operational entries recorded yet.
                   </div>
                 ) : (
-                  <ul className="divide-y divide-[var(--border-hairline)] max-h-[220px] overflow-y-auto">
+                  <ul className="divide-y divide-[var(--border-hairline)] max-h-[220px] overflow-y-auto touch-pan-y overscroll-contain">
                     {newestFirstLog.map((entry, idx) => (
                       <li
                         key={idx}

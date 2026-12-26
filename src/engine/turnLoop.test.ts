@@ -280,8 +280,8 @@ describe('Turn 0 Initialization & All 16 Setup Combinations', () => {
           const antwerp = getHex(state.hexes, ANTWERP_HEX.col, ANTWERP_HEX.row);
           assert.equal(antwerp?.portActive, false);
 
-          // Site-specific modifiers
-          const baseWashTrust = 70 + 5 + (launchDate === '1944-06-06' ? 5 : -5);
+          // Site-specific modifiers (fixed historical staff adds zero starting trust delta)
+          const baseWashTrust = 70 + (launchDate === '1944-06-06' ? 5 : -5);
           if (landingSite === 'brittany') {
             assert.equal(state.hiddenRelationships.commanders.washington.trustLevel, baseWashTrust - 10);
             assert.equal(state.earlyFuelBonusTurns, 6);
@@ -565,26 +565,18 @@ describe('5-Phase OrderPacket Validation & Immutability', () => {
     });
     assert.equal(airBlocked.ok, false);
 
-    // Staff replacement (-15 Washington Trust + 12-turn quarterly cooldown)
+    // Staff replacement is disabled — SHAEF Command Staff officers are fixed historical appointments
     const beforeWash = state.hiddenRelationships.commanders.washington.trustLevel;
-    const swap1 = applyOrder(state, {
+    const swapRejected = applyOrder(state, {
       type: 'REPLACE_STAFF',
       side: 'allies',
       slot: 'g3_ops',
       optionId: 'g3_spearhead',
     });
-    assert.equal(swap1.ok, true);
-    assert.equal(swap1.state.staff.g3_ops, 'g3_spearhead');
-    assert.equal(swap1.state.hiddenRelationships.commanders.washington.trustLevel, beforeWash - 15);
-    const swap2 = applyOrder(swap1.state, {
-      type: 'REPLACE_STAFF',
-      side: 'allies',
-      slot: 'g2_intel',
-      optionId: 'g2_ultra',
-    });
-    assert.equal(swap2.ok, false);
-    assert.match(swap2.error ?? '', /quarter/i);
-    state = swap1.state;
+    assert.equal(swapRejected.ok, false);
+    assert.match(swapRejected.error ?? '', /fixed historical/i);
+    assert.equal(swapRejected.state.staff.g3_ops, 'g3_bull');
+    assert.equal(swapRejected.state.hiddenRelationships.commanders.washington.trustLevel, beforeWash);
 
     // Press posture max 1 change per turn
     const press1 = applyOrder(state, {
@@ -920,10 +912,10 @@ describe('7-Step End-of-Turn Tick, Standing Orders, Peaceful Captures, Mulberry,
       parisMove.events.some((e) => e.type === 'PARIS_LIBERATED'),
       true,
     );
-    // +10 Paris + +5 g5_grasett liberation bonus
+    // +10 base Paris liberation Washington trust (zero G-5 staff bonus)
     assert.equal(
       parisMove.state.hiddenRelationships.commanders.washington.trustLevel,
-      Math.min(100, preParisWash + 15),
+      Math.min(100, preParisWash + 10),
     );
 
     // 2) Peaceful Scheldt clearance unlocking Antwerp (19,8)
@@ -1239,22 +1231,22 @@ describe('7-Step End-of-Turn Tick, Standing Orders, Peaceful Captures, Mulberry,
       'airborne_supply_cover must shield pocketed non-airborne division from Step 3 pocket attrition',
     );
 
-    // 3) g3_spearhead negative mpSpent carry across Step 5 & transit stacking safety
+    // 3) Negative mpSpent carry across Step 5 & transit stacking safety
     let spearState = createCampaignState(
       makePlan({ launchDate: '1944-06-19' }),
-      { ...HISTORICAL_DEFAULT_STAFF, g3_ops: 'g3_spearhead' },
+      HISTORICAL_DEFAULT_STAFF,
       909,
     );
     const armDiv = spearState.corps.flatMap((c) => c.divisions).find((d) => d.id === 'div_2_arm_us');
     assert.ok(armDiv !== undefined);
-    armDiv.mpSpent = -1; // Simulates earned decisive_retreat exploitation bonus from Step 2
+    armDiv.mpSpent = -1; // Simulates carried negative mpSpent guard across Step 5
     const spearAfter = endTurn(advanceToPhase(spearState, 'OPERATIONAL'), {
       axisAiRunner: () => [],
     });
     const armAfter = spearAfter.state.corps
       .flatMap((c) => c.divisions)
       .find((d) => d.id === 'div_2_arm_us');
-    assert.equal(armAfter?.mpSpent, -1, 'Step 5 must preserve negative g3_spearhead exploitation mpSpent');
+    assert.equal(armAfter?.mpSpent, -1, 'Step 5 must preserve negative carried mpSpent');
 
     // 4) Transferred division exiting inTransitTurns onto full HQ hex (2 divs already there) relocates safely
     let xferState = createCampaignState(
@@ -1281,10 +1273,10 @@ describe('7-Step End-of-Turn Tick, Standing Orders, Peaceful Captures, Mulberry,
     );
   });
 
-  it('handles REINFORCE_DIV, REBUILD_DIV (g1_veteran +1 exp vs combRearDraftActive exp 1), and M26 Pershing upgrade end-to-end', () => {
+  it('handles REINFORCE_DIV, REBUILD_DIV (standard -1 exp vs combRearDraftActive exp 1), and M26 Pershing upgrade end-to-end', () => {
     let state = createCampaignState(
       makePlan({ launchDate: '1944-06-19' }),
-      { ...HISTORICAL_DEFAULT_STAFF, g1_personnel: 'g1_veteran' },
+      HISTORICAL_DEFAULT_STAFF,
       612,
     );
     state.turn = 22;
@@ -1321,7 +1313,7 @@ describe('7-Step End-of-Turn Tick, Standing Orders, Peaceful Captures, Mulberry,
     assert.equal(div4After?.recentlyReinforcedTurns, 1);
     assert.equal(reinf.state.replacementPoints, 80);
 
-    // Rebuild div_29_inf_us under g1_veteran: experience 3 -> 4, strength 40, inTransitTurns 1, -40 RP
+    // Rebuild div_29_inf_us under fixed neutral staff: standard experience 3 -> 2 (no staff buff), strength 40, inTransitTurns 1, -40 RP
     const rebuilt = applyOrder(reinf.state, {
       type: 'REBUILD_DIV',
       side: 'allies',
@@ -1332,7 +1324,7 @@ describe('7-Step End-of-Turn Tick, Standing Orders, Peaceful Captures, Mulberry,
     const div29After = rebuilt.state.corps
       .flatMap((c) => c.divisions)
       .find((d) => d.id === 'div_29_inf_us');
-    assert.equal(div29After?.experience, 4);
+    assert.equal(div29After?.experience, 2);
     assert.equal(div29After?.strength, 40);
     assert.equal(div29After?.inTransitTurns, 1);
     assert.equal(rebuilt.state.replacementPoints, 40);
@@ -1449,17 +1441,45 @@ describe('7-Step End-of-Turn Tick, Standing Orders, Peaceful Captures, Mulberry,
 
 describe('Victory & Defeat Conditions (Sudden Victory/Defeat & VE Day VP Bands across 48t & 46t)', () => {
   it('triggers Sudden Defeat on Washington collapse (<=0) and Stalled Overlord (>=1944-12-01 without Paris/Antwerp)', () => {
-    // 1) Immediate Sudden Defeat when REPLACE_STAFF pushes Washington trust to 0
-    let lowWash = createCampaignState(makePlan(), HISTORICAL_DEFAULT_STAFF, 1);
+    // 1) Immediate Sudden Defeat when REPLY_DISPATCH pushes Washington trust to 0 (and REPLACE_STAFF stays rejected)
+    const lowWash = createCampaignState(makePlan(), HISTORICAL_DEFAULT_STAFF, 1);
     lowWash.hiddenRelationships.commanders.washington.trustLevel = 10;
-    lowWash = advanceToPhase(lowWash, 'COMMAND_LOGISTICS');
-    const collapseRes = applyOrder(lowWash, {
+    const cmdLowWash = advanceToPhase(lowWash, 'COMMAND_LOGISTICS');
+    const swapBlocked = applyOrder(cmdLowWash, {
       type: 'REPLACE_STAFF',
       side: 'allies',
       slot: 'g3_ops',
       optionId: 'g3_spearhead',
     });
-    assert.equal(collapseRes.ok, true);
+    assert.equal(swapBlocked.ok, false);
+
+    lowWash.dispatches.push({
+      instanceId: 'tl_inf_shortage_collapse',
+      id: 'infantry_shortage',
+      turnReceived: lowWash.turn,
+      dateISO: lowWash.dateISO,
+      from: 'G-1 PERSONNEL',
+      priority: 'URGENT',
+      subject: 'RIFLE COMPANY STRENGTH BELOW SUSTAINABLE FLOOR',
+      body: 'Average active Allied divisional strength has fallen below 65%.',
+      requiresReply: true,
+      resolved: false,
+      options: [
+        {
+          id: 'request_us_draft',
+          label: 'HOLD & REQUEST US DRAFT',
+          effectSummary: 'Schedules emergency levy; draws down political goodwill in Washington.',
+          applyEffectKey: 'infantry_shortage:request_us_draft',
+        },
+      ],
+    });
+    const collapseRes = applyOrder(lowWash, {
+      type: 'REPLY_DISPATCH',
+      side: 'allies',
+      instanceId: 'tl_inf_shortage_collapse',
+      optionId: 'request_us_draft',
+    });
+    assert.equal(collapseRes.ok, true, collapseRes.error);
     assert.equal(collapseRes.state.outcome.status, 'sudden_defeat');
     assert.equal(
       collapseRes.events.some((e) => e.type === 'CAMPAIGN_ENDED'),
@@ -1686,14 +1706,14 @@ describe('Bit-Exact Replay Determinism, Save Codecs & Zero-Trust-Leak Firewall',
     assert.throws(() => deserializeSave(JSON.stringify(brokenNested)), /collection array/i);
   });
 
-  it('enforces strict Zero-Trust-Leak firewall across serialized PublicCampaignView after multi-turn gameplay, dispatches, staff swaps & sudden defeat', () => {
+  it('enforces strict Zero-Trust-Leak firewall across serialized PublicCampaignView after multi-turn gameplay, dispatches, rejected staff swap & sudden defeat', () => {
     let state = createCampaignState(
       makePlan({ landingSite: 'brittany', launchDate: '1944-06-06' }),
-      { ...HISTORICAL_DEFAULT_STAFF, cos: 'cos_hard_charging', g5_civilAffairs: 'g5_total_war' },
+      HISTORICAL_DEFAULT_STAFF,
       707,
     );
 
-    // Trigger low fuel, dispatches, press posture, staff swap, and 3 turns of gameplay
+    // Trigger low fuel, dispatches, press posture, rejected staff swap, and 3 turns of gameplay
     state.fuelPool = 10;
     state = advanceToPhase(state, 'COMMAND_LOGISTICS');
     const press = applyOrder(state, {
@@ -1708,8 +1728,8 @@ describe('Bit-Exact Replay Determinism, Save Codecs & Zero-Trust-Leak Firewall',
       slot: 'g2_intel',
       optionId: 'g2_ultra',
     });
-    assert.equal(swap.ok, true);
-    state = swap.state;
+    assert.equal(swap.ok, false);
+    state = press.state;
 
     for (let i = 0; i < 3; i += 1) {
       state = advanceToPhase(state, 'OPERATIONAL');
@@ -1965,11 +1985,11 @@ describe('Red-Team Regression Suite (Prototype Pollution, VE Day Air, Reinforcem
     assert.equal(getHex(arrived.state.hexes, div4Arrived.col, div4Arrived.row)?.owner, 'allies');
   });
 
-  it('Blocking #4 & Minor REBUILD_DIV: g3_spearhead division moving 1 MP from mpSpent=-1 to 0 can continue moving with remaining MP, and rebuilt division keeps recentlyReinforcedTurns=1 on arrival', () => {
-    // 1) g3_spearhead multi-step move from carried mpSpent = -1 -> 0 -> 1+
+  it('Blocking #4 & Minor REBUILD_DIV: division moving 1 MP from mpSpent=-1 to 0 can continue moving with remaining MP, and rebuilt division keeps recentlyReinforcedTurns=1 on arrival', () => {
+    // 1) Multi-step move from carried mpSpent = -1 -> 0 -> 1+
     let state = createCampaignState(
       makePlan({ launchDate: '1944-06-19' }),
-      { ...HISTORICAL_DEFAULT_STAFF, g3_ops: 'g3_spearhead' },
+      HISTORICAL_DEFAULT_STAFF,
       333,
     );
     // Clear nearby Axis ZOC & open a clear road/clear strip east of Normandy for div_2_arm_us

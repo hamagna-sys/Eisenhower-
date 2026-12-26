@@ -273,6 +273,15 @@ describe('src/data/oobAllies.ts & oobAxis.ts — OOB, 16 Turn-0 combos & reinfor
     for (const corps of [...ALLIED_CORPS_ROSTER, ...AXIS_CORPS_ROSTER]) {
       assert.equal(portraitSet.has(corps.commanderId), true, `Invalid commanderId on ${corps.id}`);
     }
+    for (const corps of ALLIED_CORPS_ROSTER) {
+      const primary = (corps.commanderName.split('/')[0] ?? corps.commanderName).toLowerCase();
+      const expectedSurname = corps.commanderId.replace(/^de_/, 'de ').toLowerCase();
+      assert.equal(
+        primary.includes(expectedSurname),
+        true,
+        `Allied Corps ${corps.id} primary commander "${primary}" must match portraitId "${corps.commanderId}"`,
+      );
+    }
 
     // Reconciled Turn 1 wave: 4 Corps (VII US 3, V US 3, I UK 2, XXX UK 1) = 9 divs
     const normandyAllies = buildAlliedTurn1Corps('normandy');

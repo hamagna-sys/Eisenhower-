@@ -437,12 +437,8 @@ describe('Effective Division Power & Hex Terrain/Fort Modifiers', () => {
     wwHex.fortLevel = 2;
     assert.ok(Math.abs(getHexDefenseMultiplier(state, wwHex, 'allies', [infDiv]) - 1.55) < 1e-9);
 
-    // Carpet Bombing Prep on Westwall: g2_strong -> x0.82 (1.271), g2_ultra -> x0.80 (1.24)
+    // Carpet Bombing Prep on Westwall applies standard x0.80 reduction (1.24) with no G-2 staff modifier
     wwHex.carpetBombedTurn = state.turn;
-    state.staff.g2_intel = 'g2_strong';
-    assert.ok(Math.abs(getHexDefenseMultiplier(state, wwHex, 'allies', [infDiv]) - 1.55 * 0.82) < 1e-9);
-
-    state.staff.g2_intel = 'g2_ultra';
     assert.ok(Math.abs(getHexDefenseMultiplier(state, wwHex, 'allies', [infDiv]) - 1.55 * 0.8) < 1e-9);
 
     // Carpet Bombing floor clamped >= 1.00 on fortified clear hex (1.10 * 0.80 = 0.88 -> 1.00)
@@ -594,9 +590,9 @@ describe('Attacker/Defender Modifiers, River Crossing & Mixed Converging Attacks
     });
     state.corps = [atkCorps, defCorps];
 
-    // Baseline with HISTORICAL_DEFAULT_STAFF (cos_bedell_smith -5% assault, g1_balanced -5% newly reinforced)
-    // 20 * 1.25 (assault) * 1.30 (2 CAS) * 0.95 (bedell) * 0.95 (g1 newly reinforced)
-    const baseExpected = 20 * 1.25 * 1.3 * 0.95 * 0.95;
+    // Baseline with HISTORICAL_DEFAULT_STAFF (strictly neutral — zero staff buffs/nerfs)
+    // 20 * 1.25 (assault) * 1.30 (2 CAS)
+    const baseExpected = 20 * 1.25 * 1.3;
     assert.ok(
       Math.abs(computeAttackContribution(state, atkDiv, atkCorps, targetHex, [defDiv]) - baseExpected) <
         1e-9,
@@ -604,7 +600,7 @@ describe('Attacker/Defender Modifiers, River Crossing & Mixed Converging Attacks
 
     // Luftwaffe shield halves CAS (+30% -> +15%)
     defCorps.luftwaffeShielded = true;
-    const shieldedExpected = 20 * 1.25 * 1.15 * 0.95 * 0.95;
+    const shieldedExpected = 20 * 1.25 * 1.15;
     assert.ok(
       Math.abs(
         computeAttackContribution(state, atkDiv, atkCorps, targetHex, [defDiv]) - shieldedExpected,
@@ -617,7 +613,7 @@ describe('Attacker/Defender Modifiers, River Crossing & Mixed Converging Attacks
     atkCorps.row = 5;
     refreshCommandRadius(state);
     assert.equal(atkDiv.inCommandRadius, false);
-    const oocExpected = 20 * 1.25 * 0.8 * 0.95 * 0.95;
+    const oocExpected = 20 * 1.25 * 0.8;
     assert.ok(
       Math.abs(computeAttackContribution(state, atkDiv, atkCorps, targetHex, [defDiv]) - oocExpected) <
         1e-9,
@@ -635,7 +631,7 @@ describe('Attacker/Defender Modifiers, River Crossing & Mixed Converging Attacks
       airborneDropSupplyTurns: 2,
     });
     atkCorps.divisions = [abDiv];
-    const abExpected = 20 * 1.25 * 1.3 * 0.95;
+    const abExpected = 20 * 1.25 * 1.3;
     assert.ok(
       Math.abs(computeAttackContribution(state, abDiv, atkCorps, targetHex, [defDiv]) - abExpected) <
         1e-9,
@@ -654,15 +650,8 @@ describe('Attacker/Defender Modifiers, River Crossing & Mixed Converging Attacks
     ];
     refreshCommandRadius(state);
 
-    // Stack aggressive staff + requisitions + trust + visit + cross-national + shell ration + tempo
-    state.staff = {
-      cos: 'cos_hard_charging', // +10% US assault
-      g1_personnel: 'g1_veteran',
-      g2_intel: 'g2_ultra', // +10% vs weakened defender (strength 50 < 60)
-      g3_ops: 'g3_spearhead', // +15% armored/mech
-      g4_logistics: 'g4_lee',
-      g5_civilAffairs: 'g5_grasett',
-    };
+    // Stack requisitions + trust + visit + cross-national + shell ration + tempo (fixed historical staff stays neutral)
+    state.staff = { ...HISTORICAL_DEFAULT_STAFF };
     state.hqPolicies.unlockedRequisitions.push('firefly_76mm', 'artillery_reserve');
     state.hqPolicies.artilleryReserveCharges = 3;
     state.hiddenRelationships.commanders.bradley.trustLevel = 80; // >70 -> x1.10
@@ -677,9 +666,6 @@ describe('Attacker/Defender Modifiers, River Crossing & Mixed Converging Attacks
       1.25 * // assault
       0.9 * // 5th div friction
       1.3 * // 2 CAS
-      1.1 * // cos_hard_charging US assault
-      1.1 * // g2_ultra vs weakened
-      1.15 * // g3_spearhead armor
       1.1 * // firefly vs ss_panzer
       1.1 * // artillery_reserve
       1.1 * // bradley trust > 70
@@ -868,10 +854,9 @@ describe('Pure Preview, Unopposed Guard, 5 Outcome Bands & Retreats/Capture/Rema
       assert.equal(state.alliedStrengthLostThisTurn, 36);
     }
 
-    // 2. Breakthrough with g3_bull on Armored lead: defender loss 16 -> 14
+    // 2. Breakthrough on Armored lead: standard 16% defender loss (no g3_bull staff nerf)
     {
       const state = makeNeutralState();
-      state.staff.g3_ops = 'g3_bull';
       const a1 = makeDivision({
         id: 'a_arm',
         corpsId: 'ca',
@@ -907,7 +892,7 @@ describe('Pure Preview, Unopposed Guard, 5 Outcome Bands & Retreats/Capture/Rema
       const res = resolveCombat(state, ['a_arm'], { col: 11, row: 10 }, makeFixedRng(0.5));
       assert.equal(res.outcome, 'breakthrough');
       assert.equal(res.hexCaptured, true);
-      assert.equal(d1.strength, 86); // 100 - round(16 * 0.9) = 86
+      assert.equal(d1.strength, 84); // 100 - 16 = 84
       assert.equal(res.retreatedDefenderIds.includes('d1'), true);
       assert.equal(a1.col, 11);
       assert.equal(a1.row, 10);
@@ -915,17 +900,16 @@ describe('Pure Preview, Unopposed Guard, 5 Outcome Bands & Retreats/Capture/Rema
       assert.equal(getCorpsHQsAt(state, { col: 11, row: 10 }, 'axis').length, 0);
     }
 
-    // 3. Decisive retreat with g3_spearhead grants +1 exploitation MP & retreats defender 2 hexes
+    // 3. Decisive retreat retreats defender 2 hexes and grants no staff exploitation MP bonus
     {
       const state = makeNeutralState();
-      state.staff.g3_ops = 'g3_spearhead';
       const a1 = makeDivision({
         id: 'a_arm',
         corpsId: 'ca',
         type: 'armored',
         col: 10,
         row: 10,
-        attackBase: 18,
+        attackBase: 21,
         mpSpent: 3,
         hasMoved: true,
       });
@@ -956,15 +940,15 @@ describe('Pure Preview, Unopposed Guard, 5 Outcome Bands & Retreats/Capture/Rema
       assert.ok(supplyTile);
       supplyTile.supplySource = 'axis';
 
-      // odds = (18 * 1.15) / 10 = 2.07 -> decisive_retreat
+      // odds = 21 / 10 = 2.1 -> decisive_retreat
       const res = resolveCombat(state, ['a_arm'], { col: 11, row: 10 }, makeFixedRng(0.5));
       assert.equal(res.outcome, 'decisive_retreat');
       assert.equal(d1.strength, 75);
       // Retreated 2 hexes east toward (25,10)
       assert.equal(Math.abs(d1.col - 11) + Math.abs(d1.row - 10) >= 2, true);
-      assert.equal(a1.mpSpent, 2); // 3 - 1 = 2 (+1 exploitation MP!)
-      assert.equal(a1.hasMoved, false);
-      assert.ok(res.events.some((e) => e.type === 'EXPLOITATION_BONUS_GRANTED'));
+      assert.equal(a1.mpSpent, 3);
+      assert.equal(a1.hasMoved, true);
+      assert.equal(res.events.some((e) => e.type === 'EXPLOITATION_BONUS_GRANTED'), false);
     }
 
     // 4. Overrun shatters defender whose post-loss strength <= 15
@@ -1088,9 +1072,8 @@ describe('Pure Preview, Unopposed Guard, 5 Outcome Bands & Retreats/Capture/Rema
   });
 
   it('triggers Paris/Brussels/Antwerp capture hooks, Scheldt port activation, and 1-time 15% Remagen check (intact & blown)', () => {
-    // Paris liberation with g5_grasett (+10 + 5 = +15 Washington Trust, railDamaged = false)
+    // Paris liberation (+10 base Washington Trust, railDamaged = false; zero G-5 staff bonus)
     const state = makeNeutralState();
-    state.staff.g5_civilAffairs = 'g5_grasett';
     const paris = getHex(state.hexes, PARIS_HEX.col, PARIS_HEX.row);
     const brussels = getHex(state.hexes, BRUSSELS_HEX.col, BRUSSELS_HEX.row);
     const antwerp = getHex(state.hexes, ANTWERP_HEX.col, ANTWERP_HEX.row);
@@ -1121,15 +1104,15 @@ describe('Pure Preview, Unopposed Guard, 5 Outcome Bands & Retreats/Capture/Rema
     const parisRes = resolveCombat(state, ['div_p'], PARIS_HEX, new SeededRNG(1));
     assert.equal(paris.owner, 'allies');
     assert.equal(paris.railDamaged, false);
-    assert.equal(state.hiddenRelationships.commanders.washington.trustLevel, 75); // 60 + 15
+    assert.equal(state.hiddenRelationships.commanders.washington.trustLevel, 70); // 60 + 10
     assert.ok(parisRes.events.some((e) => e.type === 'PARIS_LIBERATED'));
 
-    // Brussels capture (+5 Washington Trust with g5_grasett)
+    // Brussels capture (no G-5 staff liberation bonus)
     const divBr = makeDivision({ id: 'div_b', corpsId: 'c_b', col: BRUSSELS_HEX.col - 1, row: BRUSSELS_HEX.row });
     const corpsBr = makeCorps({ id: 'c_b', col: BRUSSELS_HEX.col - 1, row: BRUSSELS_HEX.row, divisions: [divBr] });
     state.corps.push(corpsBr);
     const brRes = resolveCombat(state, ['div_b'], BRUSSELS_HEX, new SeededRNG(2));
-    assert.equal(state.hiddenRelationships.commanders.washington.trustLevel, 80); // 75 + 5
+    assert.equal(state.hiddenRelationships.commanders.washington.trustLevel, 70);
     assert.ok(brRes.events.some((e) => e.type === 'CITY_CAPTURED'));
 
     // Antwerp capture keeps portActive=false while Scheldt (18,7)+(18,8) remain Axis
