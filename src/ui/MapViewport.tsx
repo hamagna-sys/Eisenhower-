@@ -38,11 +38,10 @@ import {
   chainEdgeSegments,
   clipToAtlasLandmass,
   drawAlliedSeaSupplyLanes,
+  drawGmtVectorBasemap,
   drawLiveCartographicOverlay,
   drawSecondaryHistoricalTowns,
-  drawVectorFallbackBasemap,
   getAtlasSectorCaption,
-  getShaefBasemapUrl,
 } from './mapAtlasBasemap.ts';
 import type { AtlasVectorGeometry, Segment2D } from './mapAtlasBasemap.ts';
 import {
@@ -56,7 +55,6 @@ import {
   clampCamera,
   computePinchCamera,
   getHexPolygonPoints,
-  getMapWorldBounds,
   getSectorCamera,
   getSharedHexEdge,
   hexToWorld,
@@ -145,8 +143,6 @@ export interface MapViewportProps {
 // ---------------------------------------------------------------------------
 // Option C Editorial Military Atlas Cartographic Palette & Helpers
 // ---------------------------------------------------------------------------
-
-const MAP_WORLD_BOUNDS = getMapWorldBounds(HEX_SIZE);
 
 const OUTCOME_BAND_STYLE: Readonly<
   Record<CombatOutcomeBand, { readonly label: string; readonly bg: string; readonly text: string }>
@@ -500,9 +496,8 @@ export function MapViewport(props: MapViewportProps) {
   const drawRafRef = useRef<number | null>(null);
   const wheelSettleTimerRef = useRef<number | null>(null);
 
-  // Build static map geometry once (30x38 hex centers, polygons, rail links, Option 3 GMT boardgame atlas)
+  // Build static map geometry once (30x38 hex centers, polygons, rail links, pure-vector GMT boardgame atlas)
   const staticGeoRef = useRef<StaticMapGeometry | null>(null);
-  const basemapImageRef = useRef<HTMLImageElement | null>(null);
   const staticGeo = useMemo(() => {
     if (staticGeoRef.current === null && publicView.hexes.length > 0) {
       staticGeoRef.current = buildStaticMapGeometry(publicView.hexes);
@@ -684,9 +679,9 @@ export function MapViewport(props: MapViewportProps) {
     const cam = cameraRef.current;
     const liveShowDivs = shouldShowDivisions(cam.zoom, lens, selCorps?.id ?? null);
 
-    // 1. Background GMT boardgame sea + high-resolution stitched Option 3 raster + live Retina cartographic ink
+    // 1. Pure-vector Classic GMT Boardgame Print basemap + live Retina cartographic ink (zero raster blur)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#A8CBE0';
+    ctx.fillStyle = '#A4C8DE';
     ctx.fillRect(0, 0, vp.width, vp.height);
 
     ctx.save();
@@ -696,14 +691,7 @@ export function MapViewport(props: MapViewportProps) {
     const vis = getVisibleWorldRect(cam, vp.width, vp.height, HEX_SIZE * 2.5);
     const hexes = view.hexes;
 
-    const rasterImg = basemapImageRef.current;
-    if (rasterImg !== null && rasterImg.complete && rasterImg.naturalWidth > 0) {
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(rasterImg, 0, 0, MAP_WORLD_BOUNDS.width, MAP_WORLD_BOUNDS.height);
-    } else {
-      drawVectorFallbackBasemap(ctx, geo.atlasGeo);
-    }
+    drawGmtVectorBasemap(ctx, hexes, geo.centers, geo.atlasGeo, vis, cam.zoom);
 
     if (hexes.length > 0) {
       drawLiveCartographicOverlay(
@@ -1526,20 +1514,9 @@ export function MapViewport(props: MapViewportProps) {
     syncOverlayTransform,
   ]);
 
-  // Load bundled high-resolution Option 3 GMT boardgame raster and redraw on image decode & font-ready
+  // Redraw live Retina typography cleanly once bundled webfonts finish loading
   useEffect(() => {
     let cancelled = false;
-    if (typeof Image !== 'undefined') {
-      const img = new Image();
-      img.decoding = 'async';
-      img.onload = () => {
-        if (cancelled) return;
-        basemapImageRef.current = img;
-        drawCanvasNow();
-      };
-      img.src = getShaefBasemapUrl();
-    }
-
     if (typeof document !== 'undefined' && 'fonts' in document) {
       void document.fonts.ready.then(() => {
         if (!cancelled) {

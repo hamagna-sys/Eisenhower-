@@ -5,6 +5,7 @@ import {
   ROAD_ONLY_CORRIDORS,
   buildWesternFrontMap,
 } from '../data/mapWesternFront.ts';
+import { GMT_VECTOR_BASEMAP } from './gmtVectorBasemapData.ts';
 import {
   buildAtlasVectorGeometry,
   buildCanonicalTransportPolylines,
@@ -14,12 +15,11 @@ import {
   deterministicHash2D,
   geoToWorld,
   getAtlasSectorCaption,
-  getShaefBasemapUrl,
   SECONDARY_TOWNS,
 } from './mapAtlasBasemap.ts';
 
-describe('mapAtlasBasemap — Western Europe vector geometry & GMT boardgame basemap helpers', () => {
-  it('builds finite closed land polygons, international borders, biomes, and 11 river polylines', () => {
+describe('mapAtlasBasemap — Pure-vector GMT boardgame geometry & helpers', () => {
+  it('builds finite closed land polygons, international borders, biomes, and 18 river polylines', () => {
     const geo = buildAtlasVectorGeometry();
     assert.ok(geo.mainland.length >= 60, 'mainland polygon should be smoothly subdivided');
     assert.ok(geo.britain.length >= 20, 'britain polygon should be smoothly subdivided');
@@ -34,11 +34,42 @@ describe('mapAtlasBasemap — Western Europe vector geometry & GMT boardgame bas
       }
     }
 
-    for (const key of ['rhine', 'seine', 'loire', 'rhone', 'meuse', 'moselle', 'somme', 'marne', 'garonne', 'thames', 'saone']) {
+    for (const key of [
+      'rhine', 'seine', 'loire', 'rhone', 'meuse', 'moselle',
+      'scheldt', 'waal', 'orne', 'somme', 'marne', 'garonne',
+      'dordogne', 'thames', 'saone', 'main', 'neckar', 'weser',
+    ]) {
       const river = geo.rivers[key];
       assert.ok(river !== undefined && river.length >= 4, `expected river polyline for ${key}`);
     }
     assert.ok(SECONDARY_TOWNS.length >= 40, 'expected >= 40 secondary historical towns');
+  });
+
+  it('ships valid resolution-independent GMT_VECTOR_BASEMAP contour layers for coastlines, forests, bocage, and 3-tier hills', () => {
+    assert.equal(GMT_VECTOR_BASEMAP.referenceHexSize, 28);
+    assert.ok(GMT_VECTOR_BASEMAP.land.length >= 15, 'expected mainland + Britain + islands');
+    assert.ok(GMT_VECTOR_BASEMAP.forest.length >= 50, 'expected detailed woodland contours');
+    assert.ok(GMT_VECTOR_BASEMAP.hill1.length >= 40, 'expected tier-1 foothill contours');
+    assert.ok(GMT_VECTOR_BASEMAP.hill2.length >= 20, 'expected tier-2 highland contours');
+    assert.ok(GMT_VECTOR_BASEMAP.hill3.length >= 20, 'expected tier-3 alpine peak contours');
+    assert.ok(GMT_VECTOR_BASEMAP.bocage.length >= 40, 'expected bocage contours');
+
+    for (const layer of [
+      GMT_VECTOR_BASEMAP.land,
+      GMT_VECTOR_BASEMAP.bocage,
+      GMT_VECTOR_BASEMAP.hill1,
+      GMT_VECTOR_BASEMAP.hill2,
+      GMT_VECTOR_BASEMAP.hill3,
+      GMT_VECTOR_BASEMAP.forest,
+    ]) {
+      for (const flat of layer) {
+        assert.equal(flat.length % 2, 0, 'flat polygon must have even coordinate count');
+        assert.ok(flat.length >= 8, 'polygon must have at least 4 vertices');
+        for (const v of flat) {
+          assert.ok(Number.isFinite(v), 'all vector coordinates must be finite');
+        }
+      }
+    }
   });
 
   it('produces deterministic hash values in [0, 1) and preserves open endpoints under chaikinSmooth', () => {
@@ -91,6 +122,5 @@ describe('mapAtlasBasemap — Western Europe vector geometry & GMT boardgame bas
     assert.match(getAtlasSectorCaption({ col: 8, row: 13 }, 1.7), /NORMANDY/);
     assert.match(getAtlasSectorCaption({ col: 19, row: 8 }, 1.4), /BENELUX/);
     assert.match(getAtlasSectorCaption({ col: 15, row: 15 }, 0.8), /WESTERN FRONT/);
-    assert.match(getShaefBasemapUrl(), /maps\/western_front_gmt_boardgame\.jpg$/);
   });
 });

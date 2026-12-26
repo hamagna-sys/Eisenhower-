@@ -1,5 +1,5 @@
-// Option 3 — Classic GMT Boardgame Print Basemap & Live Retina Cartographic Renderer.
-// Pure presentation layer for MapViewport.tsx (zero engine mutations, zero Math.random(), 100% offline).
+// Option 3 — Pure-Vector Classic GMT Boardgame Print Basemap & Live Retina Cartographic Renderer.
+// Pure presentation layer for MapViewport.tsx (zero engine mutations, zero Math.random(), 100% offline, zero raster blur).
 
 import {
   RAIL_CORRIDORS,
@@ -20,6 +20,8 @@ import type {
   HexTile,
   OverlordPlan,
 } from '../engine/types.ts';
+import { GMT_VECTOR_BASEMAP } from './gmtVectorBasemapData.ts';
+import type { FlatVectorPolygon } from './gmtVectorBasemapData.ts';
 import {
   HEX_SIZE,
   MAP_PADDING,
@@ -363,15 +365,35 @@ const RAW_RIVERS: Readonly<Record<string, readonly (readonly [number, number])[]
   moselle: [
     [22.5, 19.3], [22.6, 17.8], [22.5, 16.2], [22.6, 14.7], [22.9, 13.3], [23.8, 12.7], [24.4, 12.8],
   ],
-  // Decorative minor tributaries for European cartographic depth
+  // Secondary rivers & tributaries for authentic European hydrography
+  scheldt: [[18.1, 7.2], [18.8, 7.9], [18.6, 8.8], [17.7, 9.8], [16.9, 10.9]],
+  waal: [[19.9, 6.2], [21.3, 6.6], [22.7, 6.7], [23.3, 6.7]],
+  orne: [[9.2, 12.2], [9.25, 13.0], [9.15, 13.9], [9.4, 14.7]],
   somme: [[12.2, 9.8], [13.4, 10.8], [14.8, 11.3]],
   marne: [[13.6, 15.1], [15.2, 14.9], [17.0, 15.3], [18.5, 16.5]],
   garonne: [[6.8, 25.5], [7.8, 26.8], [9.3, 28.5], [11.0, 30.8], [11.5, 32.3]],
-  thames: [[12.2, 1.5], [10.8, 1.5], [9.2, 1.4], [7.8, 1.2]],
+  dordogne: [[7.1, 25.4], [8.5, 25.6], [10.3, 25.9], [12.1, 26.2]],
+  thames: [[12.6, 1.5], [10.8, 1.5], [9.2, 1.4], [7.8, 1.2]],
   saone: [[18.5, 25.2], [18.7, 23.2], [19.1, 21.2], [20.1, 19.5]],
+  main: [[25.1, 15.4], [26.3, 15.3], [27.5, 15.9], [28.7, 15.6]],
+  neckar: [[24.8, 17.5], [25.8, 18.2], [26.4, 19.5], [25.9, 20.8]],
+  weser: [[26.1, 2.5], [26.3, 4.1], [26.6, 6.2], [27.1, 8.6], [27.3, 10.6]],
 };
 
-const MINOR_TRIBUTARIES = new Set<string>(['somme', 'marne', 'garonne', 'thames', 'saone']);
+const MINOR_TRIBUTARIES = new Set<string>([
+  'scheldt',
+  'waal',
+  'orne',
+  'somme',
+  'marne',
+  'garonne',
+  'dordogne',
+  'thames',
+  'saone',
+  'main',
+  'neckar',
+  'weser',
+]);
 
 const RAW_BIOMES = {
   bocage: [
@@ -650,14 +672,72 @@ function tracePolyPath(
   if (closed) ctx.closePath();
 }
 
+interface GmtVectorPathCache {
+  readonly land: Path2D;
+  readonly bocage: Path2D;
+  readonly hill1: Path2D;
+  readonly hill2: Path2D;
+  readonly hill3: Path2D;
+  readonly forest: Path2D;
+}
+
+let cachedGmtPaths: GmtVectorPathCache | null = null;
+
+function appendSmoothFlatPolyToPath2D(path: Path2D, coords: FlatVectorPolygon): void {
+  const n = Math.floor(coords.length / 2);
+  if (n < 3) return;
+  const lastX = coords[(n - 1) * 2] ?? 0;
+  const lastY = coords[(n - 1) * 2 + 1] ?? 0;
+  const firstX = coords[0] ?? 0;
+  const firstY = coords[1] ?? 0;
+  path.moveTo((lastX + firstX) * 0.5, (lastY + firstY) * 0.5);
+  for (let i = 0; i < n; i += 1) {
+    const cx = coords[i * 2] ?? 0;
+    const cy = coords[i * 2 + 1] ?? 0;
+    const ni = (i + 1) % n;
+    const nx = coords[ni * 2] ?? 0;
+    const ny = coords[ni * 2 + 1] ?? 0;
+    path.quadraticCurveTo(cx, cy, (cx + nx) * 0.5, (cy + ny) * 0.5);
+  }
+  path.closePath();
+}
+
+function buildCompositePath2D(polys: readonly FlatVectorPolygon[]): Path2D {
+  const p = new Path2D();
+  for (const poly of polys) {
+    appendSmoothFlatPolyToPath2D(p, poly);
+  }
+  return p;
+}
+
+function getGmtVectorPaths(): GmtVectorPathCache | null {
+  if (typeof Path2D === 'undefined') return null;
+  if (cachedGmtPaths === null) {
+    cachedGmtPaths = {
+      land: buildCompositePath2D(GMT_VECTOR_BASEMAP.land),
+      bocage: buildCompositePath2D(GMT_VECTOR_BASEMAP.bocage),
+      hill1: buildCompositePath2D(GMT_VECTOR_BASEMAP.hill1),
+      hill2: buildCompositePath2D(GMT_VECTOR_BASEMAP.hill2),
+      hill3: buildCompositePath2D(GMT_VECTOR_BASEMAP.hill3),
+      forest: buildCompositePath2D(GMT_VECTOR_BASEMAP.forest),
+    };
+  }
+  return cachedGmtPaths;
+}
+
 /**
- * Clips the active Canvas 2D context strictly inside the real Western Europe landmasses & islands
+ * Clips the active Canvas 2D context strictly inside the high-precision Western Europe landmasses & islands
  * so dynamic hex overlays (Allied tint, Supply, Air/Recon) never spill awkwardly into the sea.
  */
 export function clipToAtlasLandmass(
   ctx: CanvasRenderingContext2D,
   atlasGeo: AtlasVectorGeometry,
 ): void {
+  const paths = getGmtVectorPaths();
+  if (paths !== null) {
+    ctx.clip(paths.land, 'evenodd');
+    return;
+  }
   ctx.beginPath();
   for (const poly of atlasGeo.allLandPolys) {
     const first = poly[0];
@@ -678,19 +758,19 @@ function drawCrossTiedRailSpline(ctx: CanvasRenderingContext2D, pts: readonly Po
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   // Pale parchment casing for contrast over terrain
-  ctx.strokeStyle = 'rgba(248, 244, 234, 0.72)';
+  ctx.strokeStyle = 'rgba(248, 244, 234, 0.78)';
   ctx.lineWidth = 3.0;
   tracePolyPath(ctx, pts, false);
   ctx.stroke();
 
   // Main railway track
-  ctx.strokeStyle = 'rgba(54, 52, 48, 0.72)';
+  ctx.strokeStyle = 'rgba(48, 46, 42, 0.78)';
   ctx.lineWidth = 1.25;
   tracePolyPath(ctx, pts, false);
   ctx.stroke();
 
   // Miniature perpendicular railroad cross-ties every 9px
-  ctx.strokeStyle = 'rgba(54, 52, 48, 0.56)';
+  ctx.strokeStyle = 'rgba(48, 46, 42, 0.62)';
   ctx.lineWidth = 0.9;
   ctx.beginPath();
   let accum = 4.5;
@@ -723,11 +803,11 @@ function drawCasedRoadSpline(ctx: CanvasRenderingContext2D, pts: readonly Point2
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = 'rgba(136, 114, 82, 0.42)';
+  ctx.strokeStyle = 'rgba(136, 114, 82, 0.48)';
   ctx.lineWidth = 2.0;
   tracePolyPath(ctx, pts, false);
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(248, 243, 231, 0.85)';
+  ctx.strokeStyle = 'rgba(248, 243, 231, 0.88)';
   ctx.lineWidth = 0.85;
   tracePolyPath(ctx, pts, false);
   ctx.stroke();
@@ -737,8 +817,8 @@ function drawCasedRoadSpline(ctx: CanvasRenderingContext2D, pts: readonly Point2
 function drawCompassRose(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number): void {
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.strokeStyle = 'rgba(54, 76, 92, 0.44)';
-  ctx.fillStyle = 'rgba(54, 76, 92, 0.4)';
+  ctx.strokeStyle = 'rgba(44, 68, 86, 0.48)';
+  ctx.fillStyle = 'rgba(44, 68, 86, 0.44)';
   ctx.lineWidth = 1.0;
   ctx.beginPath();
   ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
@@ -811,19 +891,6 @@ export function drawAlliedSeaSupplyLanes(
   }
 }
 
-export const SHAEF_BASEMAP_ASSET_PATH = 'maps/western_front_gmt_boardgame.jpg';
-
-/**
- * Resolves the bundled 100% offline high-resolution GMT Boardgame Western Front map URL
- * relative to Vite's BASE_URL. Safe in Node 22 DOM-free test environments.
- */
-export function getShaefBasemapUrl(): string {
-  const env = (import.meta as unknown as { readonly env?: { readonly BASE_URL?: string } }).env;
-  const rawBase = env?.BASE_URL ?? '/';
-  const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-  return `${normalizedBase}${SHAEF_BASEMAP_ASSET_PATH}`;
-}
-
 export interface ViewportWorldRect {
   readonly minX: number;
   readonly minY: number;
@@ -872,57 +939,6 @@ export function drawSecondaryHistoricalTowns(
   ctx.restore();
 }
 
-/**
- * Lightweight vector fallback drawn only during the ~20ms before the bundled local JPEG decodes.
- */
-export function drawVectorFallbackBasemap(
-  ctx: CanvasRenderingContext2D,
-  atlasGeo: AtlasVectorGeometry,
-): void {
-  const bounds = getMapWorldBounds(HEX_SIZE);
-  ctx.fillStyle = '#A8CBE0';
-  ctx.fillRect(0, 0, bounds.width, bounds.height);
-
-  ctx.save();
-  ctx.fillStyle = '#F3EDDA';
-  for (const poly of atlasGeo.allLandPolys) {
-    tracePolyPath(ctx, poly, true);
-    ctx.fill();
-  }
-  clipToAtlasLandmass(ctx, atlasGeo);
-
-  ctx.fillStyle = 'rgba(166, 190, 140, 0.36)';
-  for (const p of atlasGeo.biomes.bocage) {
-    tracePolyPath(ctx, p, true);
-    ctx.fill();
-  }
-  ctx.fillStyle = 'rgba(130, 162, 112, 0.44)';
-  for (const p of atlasGeo.biomes.forest) {
-    tracePolyPath(ctx, p, true);
-    ctx.fill();
-  }
-  ctx.fillStyle = 'rgba(186, 156, 114, 0.4)';
-  for (const p of atlasGeo.biomes.rough) {
-    tracePolyPath(ctx, p, true);
-    ctx.fill();
-  }
-  for (const [name, pts] of Object.entries(atlasGeo.rivers)) {
-    if (MINOR_TRIBUTARIES.has(name)) continue;
-    ctx.strokeStyle = '#3B6F96';
-    ctx.lineWidth = name === 'rhine' ? 3.8 : 2.0;
-    tracePolyPath(ctx, pts, false);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  ctx.strokeStyle = '#243542';
-  ctx.lineWidth = 1.3;
-  for (const poly of atlasGeo.allLandPolys) {
-    tracePolyPath(ctx, poly, true);
-    ctx.stroke();
-  }
-}
-
 function polylineIntersectsRect(pts: readonly Point2D[], vis: ViewportWorldRect): boolean {
   let minX = Infinity;
   let minY = Infinity;
@@ -938,27 +954,152 @@ function polylineIntersectsRect(pts: readonly Point2D[], vis: ViewportWorldRect)
 }
 
 /**
- * Draws all high-frequency cartographic ink & typography LIVE at native Retina DPR (dpr * zoom)
- * with viewport culling so every hex line, railway cross-tie, border dash, and label stays
- * 100% razor-sharp at any zoom level with zero bitmap blur.
+ * Draws crisp viewport-culled GMT boardgame micro-symbology (bocage hedgerows, forest tree-crown clusters,
+ * mountain ridge hachures, and Dutch polder drainage canals) directly at native Retina DPI.
  */
-export function drawLiveCartographicOverlay(
+function drawGmtTerrainMicroSymbols(
   ctx: CanvasRenderingContext2D,
   hexes: readonly HexTile[],
   centers: readonly Point2D[],
-  polygons: readonly (readonly Point2D[])[],
+  vis: ViewportWorldRect,
+  zoom: number,
+): void {
+  const detailAlpha = Math.min(1, Math.max(0.4, (zoom - 0.7) / 0.6));
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (let i = 0; i < hexes.length; i += 1) {
+    const tile = hexes[i];
+    const c = centers[i];
+    if (tile === undefined || c === undefined) continue;
+    if (c.x < vis.minX || c.x > vis.maxX || c.y < vis.minY || c.y > vis.maxY) continue;
+
+    if (tile.terrain === 'bocage') {
+      // Classic GMT Normandy/Brittany bocage: delicate olive hedgerow field dividers + separate shrub pips
+      const h1 = deterministicHash2D(tile.col, tile.row, 11);
+      const h2 = deterministicHash2D(tile.col, tile.row, 23);
+      const rot = (h1 - 0.5) * 0.45;
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.rotate(rot);
+      ctx.strokeStyle = `rgba(76, 102, 48, ${(0.38 * detailAlpha).toFixed(3)})`;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-11, -5);
+      ctx.lineTo(-2, -5);
+      ctx.lineTo(-2, 3);
+      ctx.moveTo(3, -8);
+      ctx.lineTo(3, 1);
+      ctx.lineTo(11, 1);
+      ctx.moveTo(-8, 7);
+      ctx.lineTo(4, 7);
+      ctx.stroke();
+
+      // Separate circular shrub clusters (explicit moveTo before each arc so no chord lines appear)
+      ctx.fillStyle = `rgba(68, 96, 44, ${(0.44 * detailAlpha).toFixed(3)})`;
+      const ox = (h2 - 0.5) * 2.5;
+      const shrubs: readonly (readonly [number, number, number])[] = [
+        [-8 + ox, -5, 1.35],
+        [-2, -1, 1.15],
+        [3, -4, 1.3],
+        [8.5, 1, 1.35],
+        [-3, 7, 1.25],
+      ];
+      ctx.beginPath();
+      for (const [sx, sy, sr] of shrubs) {
+        ctx.moveTo(sx + sr, sy);
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.restore();
+    } else if (tile.terrain === 'forest') {
+      // Subtle GMT woodland tree-crown stipple inside Ardennes, Vosges, Black Forest
+      ctx.save();
+      ctx.fillStyle = `rgba(64, 96, 46, ${(0.24 * detailAlpha).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(46, 74, 34, ${(0.4 * detailAlpha).toFixed(3)})`;
+      ctx.lineWidth = 0.65;
+      for (let t = 0; t < 3; t += 1) {
+        const hx = deterministicHash2D(tile.col, tile.row, 31 + t * 7) - 0.5;
+        const hy = deterministicHash2D(tile.col, tile.row, 53 + t * 11) - 0.5;
+        const tx = c.x + hx * 20;
+        const ty = c.y + hy * 18;
+        const r = 2.6 + deterministicHash2D(tile.col, tile.row, 71 + t) * 1.1;
+        ctx.beginPath();
+        ctx.arc(tx, ty, r, Math.PI * 0.9, Math.PI * 2.1);
+        ctx.arc(tx + r * 0.6, ty + r * 0.12, r * 0.68, Math.PI * 1.15, Math.PI * 0.35);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (tile.terrain === 'rough') {
+      // Refined cartographic spot-elevation triangle on select ridge crests (lets the 3-tier contours shine)
+      const h = deterministicHash2D(tile.col, tile.row, 97);
+      if (h > 0.55) {
+        const ox = (deterministicHash2D(tile.col, tile.row, 103) - 0.5) * 10;
+        const oy = (deterministicHash2D(tile.col, tile.row, 109) - 0.5) * 10;
+        const px = c.x + ox;
+        const py = c.y + oy;
+        ctx.save();
+        ctx.fillStyle = `rgba(104, 70, 36, ${(0.42 * detailAlpha).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(px, py - 2.6);
+        ctx.lineTo(px + 2.5, py + 2.0);
+        ctx.lineTo(px - 2.5, py + 2.0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (tile.terrain === 'polder') {
+      // Classic horizontal cartographic marsh/polder drainage ticks (Netherlands & Flanders lowlands)
+      ctx.save();
+      ctx.strokeStyle = `rgba(54, 108, 138, ${(0.36 * detailAlpha).toFixed(3)})`;
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      const rows: readonly (readonly [number, number, number])[] = [
+        [-9, -6, 6],
+        [2, -6, 8],
+        [-12, 0, 9],
+        [1, 0, 10],
+        [-7, 6, 8],
+        [4, 6, 6],
+      ];
+      for (const [rx, ry, len] of rows) {
+        ctx.moveTo(c.x + rx, c.y + ry);
+        ctx.lineTo(c.x + rx + len, c.y + ry);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Pure-vector Classic GMT Boardgame Print basemap rendered live at native Retina DPI (up to 3x DPR * zoom).
+ * Uses pre-compiled smooth quadratic Bezier Path2D layers for 60fps performance and infinite sharpness.
+ */
+export function drawGmtVectorBasemap(
+  ctx: CanvasRenderingContext2D,
+  hexes: readonly HexTile[],
+  centers: readonly Point2D[],
   atlasGeo: AtlasVectorGeometry,
-  roadPolylines: readonly (readonly Point2D[])[],
-  railPolylines: readonly (readonly Point2D[])[],
   vis: ViewportWorldRect,
   zoom: number,
 ): void {
   const bounds = getMapWorldBounds(HEX_SIZE);
+  const paths = getGmtVectorPaths();
 
-  // 1. Subtle maritime graticule
+  // 1. Classic GMT sky-blue sea
+  ctx.fillStyle = '#A4C8DE';
+  ctx.fillRect(0, 0, bounds.width, bounds.height);
+
+  // 2. Subtle maritime graticule over sea
   ctx.save();
-  ctx.strokeStyle = 'rgba(42, 74, 96, 0.14)';
-  ctx.lineWidth = 0.6 / Math.max(1, zoom * 0.65);
+  ctx.strokeStyle = 'rgba(40, 74, 98, 0.16)';
+  ctx.lineWidth = 0.55 / Math.max(1, zoom * 0.65);
   const stepX = HEX_SIZE * 5;
   const stepY = HEX_SIZE * SQRT3 * 3.5;
   const startGX = Math.max(0, Math.floor(vis.minX / stepX) * stepX);
@@ -977,9 +1118,131 @@ export function drawLiveCartographicOverlay(
   ctx.stroke();
   ctx.restore();
 
-  // 2. Crisp translucent GMT tactical hex grid on visible playable land hexes only
+  if (paths === null) return;
+
+  // 3. Copperplate concentric coastal water-lining (strict outer-to-inner painter's order)
   ctx.save();
-  ctx.strokeStyle = 'rgba(38, 44, 48, 0.21)';
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  const waterRings: readonly (readonly [string, number])[] = [
+    ['#87B4D1', 11.5],
+    ['#B5D5E8', 8.6],
+    ['#6A9CBE', 6.0],
+    ['#C7E1EF', 3.8],
+    ['#4A7EA4', 2.0],
+  ];
+  for (const [color, width] of waterRings) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke(paths.land);
+  }
+  ctx.restore();
+
+  // 4. Bright cream-ivory GMT open-terrain landmass fill
+  ctx.save();
+  ctx.fillStyle = '#F4EEDB';
+  ctx.fill(paths.land, 'evenodd');
+
+  // 5. Clip all interior terrain layers & rivers strictly inside the exact vector coastline
+  ctx.clip(paths.land, 'evenodd');
+
+  // 5a. Light-olive bocage / rolling countryside
+  ctx.fillStyle = 'rgba(213, 222, 178, 0.74)';
+  ctx.fill(paths.bocage, 'evenodd');
+
+  // 5b. 3-tier stepped topographic hypsometric elevation contours (Foothills -> Highlands -> Peaks)
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = 'rgba(229, 210, 166, 0.78)';
+  ctx.fill(paths.hill1, 'evenodd');
+  ctx.strokeStyle = 'rgba(176, 144, 92, 0.62)';
+  ctx.lineWidth = 0.58;
+  ctx.stroke(paths.hill1);
+
+  ctx.fillStyle = 'rgba(207, 174, 120, 0.82)';
+  ctx.fill(paths.hill2, 'evenodd');
+  ctx.strokeStyle = 'rgba(146, 108, 60, 0.68)';
+  ctx.lineWidth = 0.62;
+  ctx.stroke(paths.hill2);
+
+  ctx.fillStyle = 'rgba(181, 138, 84, 0.84)';
+  ctx.fill(paths.hill3, 'evenodd');
+  ctx.strokeStyle = 'rgba(120, 82, 42, 0.72)';
+  ctx.lineWidth = 0.68;
+  ctx.stroke(paths.hill3);
+
+  // 5c. Rich GMT woodland canopies (Ardennes, Vosges, Black Forest, Normandy/Germany woods)
+  ctx.fillStyle = 'rgba(144, 176, 114, 0.85)';
+  ctx.fill(paths.forest, 'evenodd');
+  ctx.strokeStyle = 'rgba(72, 104, 52, 0.76)';
+  ctx.lineWidth = 0.78;
+  ctx.stroke(paths.forest);
+
+  // 5d. Subtle neutral-country paper tint (Britain, Denmark, Switzerland, Spain, Italy)
+  ctx.fillStyle = 'rgba(206, 202, 188, 0.34)';
+  for (const poly of atlasGeo.neutralPolys) {
+    tracePolyPath(ctx, poly, true);
+    ctx.fill();
+  }
+
+  // 5e. Native Retina GMT terrain micro-symbols (bocage hedgerows, woodland crowns, hachures, polders)
+  drawGmtTerrainMicroSymbols(ctx, hexes, centers, vis, zoom);
+
+  // 5f. Razor-sharp vector rivers & tributaries (Rhine, Meuse, Moselle, Seine, Loire, Rhone, Scheldt, etc.)
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const [name, pts] of Object.entries(atlasGeo.rivers)) {
+    if (!polylineIntersectsRect(pts, vis)) continue;
+    const isMinor = MINOR_TRIBUTARIES.has(name);
+    const isRhine = name === 'rhine';
+    if (isMinor) {
+      ctx.strokeStyle = '#3B749E';
+      ctx.lineWidth = 1.25;
+      tracePolyPath(ctx, pts, false);
+      ctx.stroke();
+    } else {
+      // Crisp dark-slate casing + bright GMT cobalt river core
+      ctx.strokeStyle = '#214A6A';
+      ctx.lineWidth = isRhine ? 4.2 : 2.6;
+      tracePolyPath(ctx, pts, false);
+      ctx.stroke();
+
+      ctx.strokeStyle = isRhine ? '#64A3D0' : '#5D9BC8';
+      ctx.lineWidth = isRhine ? 2.5 : 1.45;
+      tracePolyPath(ctx, pts, false);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+
+  // 6. Razor-sharp engraved ink coastline around every landmass & island
+  ctx.save();
+  ctx.strokeStyle = '#203442';
+  ctx.lineWidth = 1.15;
+  ctx.lineJoin = 'round';
+  ctx.stroke(paths.land);
+  ctx.restore();
+}
+
+/**
+ * Draws all high-frequency cartographic ink & typography LIVE at native Retina DPR (dpr * zoom)
+ * with viewport culling so every hex line, railway cross-tie, border dash, and label stays
+ * 100% razor-sharp at any zoom level with zero bitmap blur.
+ */
+export function drawLiveCartographicOverlay(
+  ctx: CanvasRenderingContext2D,
+  hexes: readonly HexTile[],
+  centers: readonly Point2D[],
+  polygons: readonly (readonly Point2D[])[],
+  atlasGeo: AtlasVectorGeometry,
+  roadPolylines: readonly (readonly Point2D[])[],
+  railPolylines: readonly (readonly Point2D[])[],
+  vis: ViewportWorldRect,
+  _zoom: number,
+): void {
+  // 1. Crisp translucent GMT tactical hex grid on visible playable land hexes only
+  ctx.save();
+  ctx.strokeStyle = 'rgba(36, 44, 48, 0.21)';
   ctx.lineWidth = 0.62;
   ctx.beginPath();
   for (let i = 0; i < hexes.length; i += 1) {
