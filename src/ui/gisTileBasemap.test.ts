@@ -12,6 +12,7 @@ import {
 import {
   chooseGisTileLevel,
   collectDirectionalFrontEdges,
+  getGisLandTransportPolylines,
   getVisibleTilesForLevel,
 } from './gisTileBasemap.ts';
 import { HEX_SIZE, hexToWorld } from './mapGeometry.ts';
@@ -82,6 +83,25 @@ describe('gisTileBasemap — Real-GIS 3-level WebP tile pyramid & 479-settlement
     assert.ok(edges.length >= 2, 'expected shared land edges along Allied beachhead');
     for (const e of edges) {
       assert.ok(Number.isFinite(e.p1.x) && Number.isFinite(e.p2.y));
+    }
+  });
+
+  it('exports land-verified real-geography rail and road polylines for all canonical corridors', () => {
+    const { railPolylines, roadPolylines } = getGisLandTransportPolylines();
+    assert.equal(railPolylines.length, 14, 'expected all 14 canonical rail corridors');
+    assert.equal(roadPolylines.length, 9, 'expected all 9 canonical road corridors');
+    for (const line of [...railPolylines, ...roadPolylines]) {
+      assert.ok(line.length >= 2);
+      for (const pt of line) {
+        assert.ok(
+          Number.isFinite(pt.x) &&
+            pt.x >= 0 &&
+            pt.x <= GIS_TILE_WORLD_WIDTH &&
+            Number.isFinite(pt.y) &&
+            pt.y >= 0 &&
+            pt.y <= GIS_TILE_WORLD_HEIGHT,
+        );
+      }
     }
   });
 });

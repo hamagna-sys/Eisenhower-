@@ -2,6 +2,8 @@ import { MAP_COLS } from '../engine/types.ts';
 import type { HexTile } from '../engine/types.ts';
 import { getHex, getNeighborCoord, hexKey } from '../engine/hexMath.ts';
 import {
+  GIS_RAIL_POLYLINES,
+  GIS_ROAD_POLYLINES,
   GIS_SETTLEMENTS,
   GIS_TILE_LEVELS,
   GIS_TILE_WORLD_HEIGHT,
@@ -283,6 +285,38 @@ function traceSmoothPolyline(ctx: CanvasRenderingContext2D, pts: readonly Point2
   if (last !== undefined) ctx.lineTo(last.x, last.y);
 }
 
+function sampleSmoothPolyline(pts: readonly Point2D[], stepsPerCurve = 10): Point2D[] {
+  const first = pts[0];
+  if (first === undefined || pts.length < 2) return [];
+  if (pts.length === 2) {
+    const second = pts[1];
+    return second !== undefined ? [first, second] : [first];
+  }
+  const out: Point2D[] = [first];
+  let prevX = first.x;
+  let prevY = first.y;
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const ctrl = pts[i];
+    const nxt = pts[i + 1];
+    if (ctrl === undefined || nxt === undefined) continue;
+    const endX = (ctrl.x + nxt.x) * 0.5;
+    const endY = (ctrl.y + nxt.y) * 0.5;
+    for (let s = 1; s <= stepsPerCurve; s += 1) {
+      const t = s / stepsPerCurve;
+      const mt = 1 - t;
+      out.push({
+        x: mt * mt * prevX + 2 * mt * t * ctrl.x + t * t * endX,
+        y: mt * mt * prevY + 2 * mt * t * ctrl.y + t * t * endY,
+      });
+    }
+    prevX = endX;
+    prevY = endY;
+  }
+  const last = pts[pts.length - 1];
+  if (last !== undefined) out.push(last);
+  return out;
+}
+
 function drawRailCrossties(
   ctx: CanvasRenderingContext2D,
   polylines: readonly (readonly Point2D[])[],
@@ -290,7 +324,8 @@ function drawRailCrossties(
   tieHalfLen: number,
 ): void {
   ctx.beginPath();
-  for (const pts of polylines) {
+  for (const rawPts of polylines) {
+    const pts = sampleSmoothPolyline(rawPts, 10);
     let carry = 0;
     for (let i = 0; i < pts.length - 1; i += 1) {
       const a = pts[i];
@@ -315,6 +350,16 @@ function drawRailCrossties(
     }
   }
   ctx.stroke();
+}
+
+export function getGisLandTransportPolylines(): {
+  readonly roadPolylines: readonly (readonly Point2D[])[];
+  readonly railPolylines: readonly (readonly Point2D[])[];
+} {
+  return {
+    roadPolylines: GIS_ROAD_POLYLINES.map((line) => line.map(([x, y]) => ({ x, y }))),
+    railPolylines: GIS_RAIL_POLYLINES.map((line) => line.map(([x, y]) => ({ x, y }))),
+  };
 }
 
 export function drawBoldOperationalNetwork(

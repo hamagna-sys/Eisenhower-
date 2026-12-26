@@ -32,7 +32,6 @@ import type { ReachableHexEntry } from '../engine/hexMath.ts';
 import { CommanderPortrait } from './CommanderPortrait.tsx';
 import { UnitInsignia } from './UnitInsignia.tsx';
 import {
-  buildCanonicalTransportPolylines,
   drawAlliedSeaSupplyLanes,
   getAtlasSectorCaption,
 } from './mapAtlasBasemap.ts';
@@ -44,6 +43,7 @@ import {
   drawGisSettlementOverlay,
   drawPaintedFrontlineRibbon,
   drawWestwallAndFortifications,
+  getGisLandTransportPolylines,
 } from './gisTileBasemap.ts';
 import {
   HEX_SIZE,
@@ -229,7 +229,7 @@ function buildStaticMapGeometry(hexes: readonly HexTile[]): StaticMapGeometry {
     }
   }
 
-  const { roadPolylines, railPolylines } = buildCanonicalTransportPolylines(hexes, HEX_SIZE);
+  const { roadPolylines, railPolylines } = getGisLandTransportPolylines();
   return { centers, polygons, railLinks, roadPolylines, railPolylines };
 }
 
