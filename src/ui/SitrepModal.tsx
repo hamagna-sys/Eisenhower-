@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react';
 import { ANTWERP_HEX } from '../engine/types.ts';
 import type {
+  CommanderPortraitId,
   DispatchMessage,
   DispatchPriority,
   PublicCampaignView,
@@ -12,7 +13,7 @@ import type {
   WeatherType,
 } from '../engine/types.ts';
 import { getHex, isScheldtCleared } from '../engine/hexMath.ts';
-import { DISPATCH_SENDER_PORTRAITS } from '../data/staffRoster.ts';
+import { DISPATCH_SENDER_PORTRAITS, getStaffOfficer } from '../data/staffRoster.ts';
 import { CommanderPortrait } from './CommanderPortrait.tsx';
 import { FiveStarRing } from './UnitInsignia.tsx';
 
@@ -455,7 +456,27 @@ export function SitrepModal({ view, onClose, onReplyDispatch }: SitrepModalProps
             ) : (
               orderedDispatches.map((dispatch) => {
                 const isActionablePending = dispatch.requiresReply && !dispatch.resolved;
-                const portraitId = DISPATCH_SENDER_PORTRAITS[dispatch.id];
+                const portraitId: CommanderPortraitId = (() => {
+                  if (dispatch.id === 'infantry_shortage') {
+                    return (
+                      getStaffOfficer('g1_personnel', view.staff.g1_personnel)?.portraitId ??
+                      DISPATCH_SENDER_PORTRAITS[dispatch.id]
+                    );
+                  }
+                  if (dispatch.id === 'ultra_panzer_buildup' || dispatch.id === 'westwall_alert') {
+                    return (
+                      getStaffOfficer('g2_intel', view.staff.g2_intel)?.portraitId ??
+                      DISPATCH_SENDER_PORTRAITS[dispatch.id]
+                    );
+                  }
+                  if (dispatch.id === 'shell_ration' || dispatch.id === 'winter_alert') {
+                    return (
+                      getStaffOfficer('g4_logistics', view.staff.g4_logistics)?.portraitId ??
+                      DISPATCH_SENDER_PORTRAITS[dispatch.id]
+                    );
+                  }
+                  return DISPATCH_SENDER_PORTRAITS[dispatch.id];
+                })();
                 return (
                   <article
                     key={dispatch.instanceId}

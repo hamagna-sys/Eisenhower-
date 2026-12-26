@@ -52,8 +52,20 @@ describe('src/data/staffRoster.ts — SHAEF General Staff & portrait registry in
           true,
           `Unknown portraitId '${officer.portraitId}' on ${officer.id}`,
         );
+        assert.notEqual(
+          officer.portraitId,
+          'eisenhower',
+          `Subordinate staff officer ${officer.id} must not reuse Eisenhower's portrait`,
+        );
       }
     }
+
+    const staffPortraits = STAFF_ROSTER.map((o) => o.portraitId);
+    assert.equal(
+      new Set(staffPortraits).size,
+      STAFF_ROSTER.length,
+      `All 12 General Staff options must have distinct portraits, got duplicates: ${staffPortraits.join(', ')}`,
+    );
   });
 
   it('enforces Kenneth Strong strictly in g2_intel and g2_ultra falseAlertChance === 0.15', () => {
