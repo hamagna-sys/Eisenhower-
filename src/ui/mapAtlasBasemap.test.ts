@@ -15,6 +15,7 @@ import {
   deterministicHash2D,
   geoToWorld,
   getAtlasSectorCaption,
+  MARKET_TOWNS,
   SECONDARY_TOWNS,
 } from './mapAtlasBasemap.ts';
 
@@ -45,6 +46,7 @@ describe('mapAtlasBasemap — Zero-blob engraved GMT boardgame geometry & helper
       assert.ok(river !== undefined && river.length >= 4, `expected river polyline for ${key}`);
     }
     assert.ok(SECONDARY_TOWNS.length >= 40, 'expected >= 40 secondary historical towns');
+    assert.ok(MARKET_TOWNS.length >= 75, 'expected >= 75 historic European market towns');
   });
 
   it('ships valid high-precision resolution-independent GMT_VECTOR_BASEMAP coastline contours', () => {

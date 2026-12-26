@@ -517,6 +517,175 @@ const RIVER_LABELS: readonly RiverLabelDef[] = [
   { text: 'RHÔNE', col: 18.2, row: 28.4, rot: 1.54 },
   { text: 'MEUSE', col: 20.15, row: 11.7, rot: -1.52 },
   { text: 'MOSELLE', col: 22.9, row: 17.4, rot: -1.45 },
+  { text: 'SCHELDT', col: 17.65, row: 9.7, rot: -0.92 },
+  { text: 'SAÔNE', col: 18.95, row: 22.6, rot: 1.45 },
+  { text: 'GARONNE', col: 8.6, row: 27.6, rot: 0.85 },
+];
+
+// Smaller historic European market towns & staging centers (zoom-gated >= 1.25x, subordinate to major/secondary cities)
+export const MARKET_TOWNS: readonly SecondaryTownDef[] = [
+  // Benelux
+  { name: 'Bruges', col: 16.9, row: 7.9 },
+  { name: 'Ghent', col: 17.8, row: 8.4 },
+  { name: 'Mons', col: 18.0, row: 10.7 },
+  { name: 'Charleroi', col: 18.9, row: 11.1 },
+  { name: 'Namur', col: 19.7, row: 11.2 },
+  { name: 'Louvain', col: 19.6, row: 9.8 },
+  { name: 'Maastricht', col: 21.1, row: 10.3 },
+  { name: 'Venlo', col: 21.7, row: 8.5 },
+  { name: 'Tilburg', col: 20.1, row: 7.3 },
+  { name: 'Breda', col: 19.5, row: 7.2 },
+  { name: 'Utrecht', col: 20.7, row: 5.5 },
+  { name: 'Zwolle', col: 22.4, row: 4.9 },
+  { name: 'Groningen', col: 23.4, row: 3.4 },
+  { name: 'Enschede', col: 23.4, row: 6.2 },
+  // Northern & Central France
+  { name: 'Arras', col: 15.1, row: 10.3 },
+  { name: 'Cambrai', col: 16.1, row: 10.6 },
+  { name: 'St-Quentin', col: 16.1, row: 11.7 },
+  { name: 'Soissons', col: 15.8, row: 13.4 },
+  { name: 'Compiègne', col: 14.8, row: 13.2 },
+  { name: 'Beauvais', col: 13.5, row: 12.8 },
+  { name: 'Évreux', col: 11.3, row: 14.2 },
+  { name: 'Chartres', col: 12.1, row: 16.2 },
+  { name: 'Alençon', col: 9.5, row: 15.6 },
+  { name: 'Laval', col: 7.7, row: 16.9 },
+  { name: 'Angers', col: 8.1, row: 19.1 },
+  { name: 'Poitiers', col: 9.7, row: 22.4 },
+  { name: 'Bourges', col: 13.8, row: 20.9 },
+  { name: 'Nevers', col: 15.5, row: 21.0 },
+  { name: 'Auxerre', col: 15.9, row: 18.6 },
+  { name: 'Troyes', col: 16.9, row: 17.2 },
+  { name: 'Châlons', col: 17.8, row: 15.3 },
+  { name: 'Bar-le-Duc', col: 19.5, row: 16.4 },
+  { name: 'Épinal', col: 22.0, row: 19.6 },
+  { name: 'Besançon', col: 20.9, row: 21.6 },
+  { name: 'Mâcon', col: 18.4, row: 23.3 },
+  { name: 'Moulins', col: 15.4, row: 22.9 },
+  { name: 'Roanne', col: 16.8, row: 24.2 },
+  { name: 'Châteauroux', col: 12.1, row: 21.9 },
+  { name: 'La Rochelle', col: 6.4, row: 23.0 },
+  { name: 'Angoulême', col: 9.2, row: 24.9 },
+  { name: 'Périgueux', col: 10.3, row: 26.2 },
+  { name: 'Brive', col: 11.9, row: 26.9 },
+  // Southern France
+  { name: 'St-Étienne', col: 17.4, row: 26.2 },
+  { name: 'Valence', col: 18.5, row: 27.6 },
+  { name: 'Grenoble', col: 20.2, row: 26.7 },
+  { name: 'Chambéry', col: 20.5, row: 25.5 },
+  { name: 'Gap', col: 20.9, row: 28.8 },
+  { name: 'Nîmes', col: 17.5, row: 30.8 },
+  { name: 'Montpellier', col: 16.4, row: 31.3 },
+  { name: 'Toulouse', col: 11.7, row: 30.8 },
+  { name: 'Pau', col: 8.3, row: 31.4 },
+  { name: 'Bayonne', col: 6.5, row: 31.2 },
+  { name: 'Perpignan', col: 14.7, row: 32.9 },
+  // Germany
+  { name: 'Dortmund', col: 25.2, row: 8.2 },
+  { name: 'Düsseldorf', col: 23.9, row: 8.9 },
+  { name: 'Bonn', col: 24.2, row: 11.4 },
+  { name: 'Trier', col: 22.8, row: 14.3 },
+  { name: 'Kaiserslautern', col: 24.1, row: 16.6 },
+  { name: 'Mannheim', col: 25.2, row: 16.9 },
+  { name: 'Heidelberg', col: 25.6, row: 17.4 },
+  { name: 'Heilbronn', col: 26.3, row: 18.6 },
+  { name: 'Würzburg', col: 27.2, row: 16.6 },
+  { name: 'Paderborn', col: 26.6, row: 7.7 },
+  { name: 'Kassel', col: 27.3, row: 9.8 },
+  { name: 'Osnabrück', col: 25.6, row: 5.5 },
+  { name: 'Hanover', col: 27.7, row: 5.7 },
+  { name: 'Hamburg', col: 28.1, row: 2.8 },
+  { name: 'Augsburg', col: 28.3, row: 22.2 },
+  { name: 'Regensburg', col: 29.4, row: 20.3 },
+  // Neutral Borderlands (Britain, Switzerland, Italy, Spain)
+  { name: 'Southampton', col: 8.6, row: 3.3, neutral: true },
+  { name: 'Bristol', col: 6.2, row: 2.0, neutral: true },
+  { name: 'Exeter', col: 5.4, row: 2.9, neutral: true },
+  { name: 'Oxford', col: 8.6, row: 1.3, neutral: true },
+  { name: 'Brighton', col: 10.6, row: 3.5, neutral: true },
+  { name: 'Canterbury', col: 12.1, row: 2.4, neutral: true },
+  { name: 'Geneva', col: 21.5, row: 24.3, neutral: true },
+  { name: 'Basel', col: 23.7, row: 22.5, neutral: true },
+  { name: 'Bern', col: 23.4, row: 24.0, neutral: true },
+  { name: 'Zurich', col: 25.1, row: 23.4, neutral: true },
+  { name: 'Turin', col: 23.2, row: 28.9, neutral: true },
+  { name: 'Milan', col: 25.8, row: 28.3, neutral: true },
+  { name: 'Genoa', col: 24.9, row: 31.1, neutral: true },
+  { name: 'Bilbao', col: 4.2, row: 33.4, neutral: true },
+  { name: 'Zaragoza', col: 7.5, row: 35.8, neutral: true },
+];
+
+const DDAY_BEACH_LABELS: readonly { readonly text: string; readonly col: number; readonly row: number }[] = [
+  { text: 'UTAH', col: 7.78, row: 11.45 },
+  { text: 'OMAHA', col: 8.38, row: 11.68 },
+  { text: 'GOLD', col: 8.92, row: 11.78 },
+  { text: 'JUNO', col: 9.32, row: 11.86 },
+  { text: 'SWORD', col: 9.62, row: 11.96 },
+];
+
+// Iconic European Lakes (drawn with crisp GMT water fill & dark ink shoreline)
+const RAW_LAKES: readonly (readonly (readonly [number, number])[])[] = [
+  // Lake Geneva (Lac Leman)
+  [[21.55, 24.3], [21.95, 24.05], [22.55, 24.05], [22.85, 24.25], [22.45, 24.38], [21.8, 24.4]],
+  // Lake Constance (Bodensee)
+  [[25.85, 22.65], [26.35, 22.72], [26.75, 22.98], [26.45, 23.15], [25.95, 22.92]],
+  // Lake Neuchatel
+  [[22.15, 23.55], [22.5, 23.35], [22.6, 23.48], [22.25, 23.7]],
+  // Etang de Berre (near Marseille)
+  [[18.75, 32.0], [19.05, 31.95], [19.1, 32.22], [18.8, 32.25]],
+  // Bassin d'Arcachon (near Bordeaux)
+  [[6.45, 26.6], [6.78, 26.55], [6.82, 26.85], [6.48, 26.88]],
+];
+
+// Historic European Navigational Canals (visually distinct thin teal-blue dashed-lock linework)
+const RAW_CANALS: readonly (readonly (readonly [number, number])[])[] = [
+  // Albert Canal (Antwerp -> Liege)
+  [[18.9, 8.2], [19.7, 8.8], [20.5, 9.6], [20.7, 11.1]],
+  // Canal de l'Escaut / Ghent-Bruges-Ostend
+  [[16.5, 7.6], [17.1, 7.9], [17.8, 8.4], [18.8, 8.2]],
+  // Canal du Nord / Saint-Quentin
+  [[16.1, 10.6], [16.1, 11.7], [15.8, 12.8], [15.0, 13.4]],
+  // Rhine-Marne Canal (Nancy -> Strasbourg)
+  [[21.8, 17.8], [22.8, 18.2], [23.6, 18.6], [24.1, 19.1]],
+  // Canal de Bourgogne (Yonne -> Dijon -> Saone)
+  [[16.0, 18.6], [17.3, 19.6], [18.6, 20.6], [19.1, 21.1]],
+  // Canal du Midi (Toulouse -> Mediterranean)
+  [[11.7, 30.8], [13.5, 31.5], [15.4, 31.6]],
+  // Mittelland Canal (Weser -> Rhine/Ems)
+  [[24.5, 6.4], [25.6, 5.6], [26.8, 5.6], [27.9, 5.7]],
+];
+
+// Soft borderless alluvial river-valley meadow washes (eliminates flat monochrome cream plains)
+const RAW_VALLEY_WASHES: readonly { readonly color: string; readonly width: number; readonly pts: readonly (readonly [number, number])[] }[] = [
+  { color: 'rgba(196, 214, 162, 0.22)', width: 52, pts: [[10.4, 12.2], [12.0, 13.5], [13.6, 15.1], [15.6, 16.8]] }, // Seine Basin
+  { color: 'rgba(198, 216, 166, 0.22)', width: 56, pts: [[5.8, 20.3], [8.5, 20.3], [11.5, 19.7], [14.5, 20.3]] },    // Loire Valley
+  { color: 'rgba(194, 212, 162, 0.21)', width: 48, pts: [[19.1, 20.5], [18.7, 23.5], [18.5, 27.5], [18.6, 31.5]] }, // Saone-Rhone Corridor
+  { color: 'rgba(194, 214, 168, 0.24)', width: 58, pts: [[16.2, 8.2], [18.4, 8.2], [20.5, 7.6], [22.8, 6.6]] },     // Flanders & Brabant Lowlands
+  { color: 'rgba(196, 212, 166, 0.22)', width: 54, pts: [[24.3, 7.0], [24.5, 11.5], [24.6, 16.5], [24.4, 21.5]] },  // Rhine Rift Valley
+  { color: 'rgba(198, 214, 164, 0.2)', width: 52, pts: [[7.4, 26.2], [9.2, 28.4], [11.4, 30.6]] },                  // Garonne / Aquitaine
+  { color: 'rgba(222, 206, 168, 0.2)', width: 64, pts: [[15.6, 14.6], [17.8, 15.6], [19.8, 16.8], [21.5, 18.2]] },  // Champagne & Lorraine Chalk
+  { color: 'rgba(220, 204, 168, 0.19)', width: 62, pts: [[26.2, 6.2], [27.4, 9.2], [27.8, 15.5], [28.2, 21.2]] },   // Westphalia & Bavaria Uplands
+];
+
+// Subtle maritime depth bathymetry contours (English Channel, North Sea, Bay of Biscay, Gulf of Lion)
+const RAW_BATHYMETRY: readonly (readonly (readonly [number, number])[])[] = [
+  [[1.5, 6.2], [4.8, 6.9], [8.5, 7.2], [11.8, 6.6], [14.6, 5.2], [16.5, 3.8]],
+  [[1.2, 9.4], [4.2, 9.8], [7.6, 9.6], [10.8, 9.2], [13.2, 7.6]],
+  [[15.8, 1.2], [17.8, 2.2], [20.2, 2.4], [22.8, 1.9], [25.2, 1.0]],
+  [[0.8, 19.6], [2.4, 22.0], [3.6, 25.4], [4.0, 29.2], [3.2, 32.0]],
+  [[15.2, 34.4], [17.4, 33.8], [19.8, 34.2], [21.8, 34.0]],
+];
+
+// Subtle hairline regional country links (visually subordinate to bold cased gameplay supply highways)
+const RAW_RURAL_LANES: readonly (readonly (readonly [number, number])[])[] = [
+  [[16.5, 9.3], [17.8, 8.4], [18.9, 8.2], [20.5, 7.6], [21.7, 8.5]],
+  [[15.1, 10.3], [16.1, 11.7], [17.2, 14.2], [19.5, 16.4], [21.8, 17.8]],
+  [[11.4, 12.9], [13.5, 12.8], [14.8, 13.2], [15.8, 13.4], [17.2, 14.2]],
+  [[9.5, 15.6], [11.3, 14.2], [12.1, 16.2], [12.5, 18.7], [15.9, 18.6], [18.6, 20.6]],
+  [[6.1, 19.8], [8.1, 19.1], [9.8, 20.3], [13.8, 20.9], [15.5, 21.0], [18.4, 23.3]],
+  [[9.7, 22.4], [11.6, 24.4], [14.8, 25.4], [17.4, 26.2], [18.4, 25.1]],
+  [[6.4, 23.0], [9.2, 24.9], [10.3, 26.2], [11.9, 26.9], [11.7, 30.8]],
+  [[25.4, 6.3], [26.6, 7.7], [27.3, 9.8], [27.2, 16.6], [28.4, 18.6], [28.3, 22.2]],
 ];
 
 const CHANNEL_SUPPLY_LANES: Readonly<
@@ -943,8 +1112,8 @@ const EUROPEAN_PEAKS: readonly EuropeanPeakDef[] = [
   { elev: '694m', col: 21.35, row: 12.35 },  // Signal de Botrange (Ardennes)
   { elev: '1424m', col: 23.05, row: 21.05 }, // Grand Ballon (Vosges)
   { elev: '1493m', col: 25.35, row: 21.85 }, // Feldberg (Black Forest)
-  { elev: '1885m', col: 15.05, row: 25.55 }, // Puy de Sancy (Massif Central)
-  { elev: '1855m', col: 14.85, row: 26.85 }, // Plomb du Cantal
+  { elev: '1885m', col: 15.32, row: 25.92 }, // Puy de Sancy (Massif Central)
+  { elev: '1855m', col: 15.25, row: 27.25 }, // Plomb du Cantal
   { elev: '1699m', col: 16.25, row: 27.75 }, // Mont Lozere (Cevennes)
   { elev: '2341m', col: 20.95, row: 26.45 }, // Grand Veymont (Vercors / Alps)
   { elev: '3404m', col: 9.85, row: 32.35 },  // Pico de Aneto (Pyrenees)
@@ -1014,6 +1183,51 @@ export function drawSecondaryHistoricalTowns(
     ctx.strokeText(pk.elev, pt.x, pt.y + 3.0);
     ctx.fillText(pk.elev, pt.x, pt.y + 3.0);
   }
+
+  // Smaller historic European market towns (zoom >= 1.25x, clearly subordinate to major & secondary cities)
+  if (zoom >= 1.25) {
+    const marketAlpha = Math.min(0.88, ((zoom - 1.25) / 0.3) * 0.88) * alpha;
+    ctx.globalAlpha = marketAlpha;
+    ctx.font = '600 6.1px Oswald, "Barlow Condensed", system-ui, sans-serif';
+    for (const town of MARKET_TOWNS) {
+      const pt = geoToWorld(town.col, town.row, hexSize);
+      if (pt.x < vis.minX - 45 || pt.x > vis.maxX + 45 || pt.y < vis.minY - 20 || pt.y > vis.maxY + 20) {
+        continue;
+      }
+      ctx.fillStyle = town.neutral ? '#EAE3D0' : '#FAF7EE';
+      ctx.strokeStyle = town.neutral ? 'rgba(68, 64, 58, 0.6)' : 'rgba(42, 46, 50, 0.72)';
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 1.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(250, 246, 234, 0.92)';
+      ctx.lineWidth = 2.2;
+      ctx.fillStyle = town.neutral ? 'rgba(68, 64, 58, 0.68)' : 'rgba(42, 44, 46, 0.82)';
+      const label = town.name.toUpperCase();
+      ctx.strokeText(label, pt.x, pt.y + 2.8);
+      ctx.fillText(label, pt.x, pt.y + 2.8);
+    }
+  }
+
+  // Historic D-Day landing beach callouts along Baie de la Seine (zoom >= 1.45x)
+  if (zoom >= 1.45) {
+    const beachAlpha = Math.min(0.82, ((zoom - 1.45) / 0.25) * 0.82);
+    ctx.globalAlpha = beachAlpha;
+    ctx.font = '700 5.4px "JetBrains Mono", ui-monospace, monospace';
+    ctx.strokeStyle = 'rgba(220, 238, 248, 0.92)';
+    ctx.lineWidth = 2.1;
+    ctx.fillStyle = '#1C355E';
+    for (const b of DDAY_BEACH_LABELS) {
+      const pt = geoToWorld(b.col, b.row, hexSize);
+      if (pt.x < vis.minX - 30 || pt.x > vis.maxX + 30 || pt.y < vis.minY - 20 || pt.y > vis.maxY + 20) {
+        continue;
+      }
+      ctx.strokeText(b.text, pt.x, pt.y);
+      ctx.fillText(b.text, pt.x, pt.y);
+    }
+  }
   ctx.restore();
 }
 
@@ -1033,7 +1247,7 @@ function polylineIntersectsRect(pts: readonly Point2D[], vis: ViewportWorldRect)
 
 // ---------------------------------------------------------------------------
 // Zero-Blob Engraved Terrain Engine (Woodland Tree Clusters, Concave Peaks,
-// Feathered Bocage, Tapered Rivers & 1:1 Matte Cardstock Linen Weave)
+// Feathered Bocage, Cultivated Plains, Alpine Lakes, Canals & Tapered Rivers)
 // ---------------------------------------------------------------------------
 
 interface EngravedTree {
@@ -1058,6 +1272,14 @@ interface EngravedPeak {
   readonly wt: number;
 }
 
+interface ClearRollingCurl {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly rot: number;
+}
+
 interface EngravedTerrainCache {
   readonly hexCount: number;
   readonly trees: readonly EngravedTree[];
@@ -1065,10 +1287,18 @@ interface EngravedTerrainCache {
   readonly peaks: readonly EngravedPeak[];
   readonly bocageCenters: readonly Point2D[];
   readonly polderCenters: readonly Point2D[];
+  readonly clearCopses: readonly EngravedTree[];
+  readonly clearCurls: readonly ClearRollingCurl[];
+  readonly lakes: readonly (readonly Point2D[])[];
+  readonly canals: readonly (readonly Point2D[])[];
+  readonly valleyWashes: readonly { readonly color: string; readonly width: number; readonly pts: readonly Point2D[] }[];
+  readonly bathymetry: readonly (readonly Point2D[])[];
+  readonly ruralLanes: readonly (readonly Point2D[])[];
 }
 
 interface CartographicPatterns {
   readonly bocagePat: CanvasPattern | null;
+  readonly clearFarmPat: CanvasPattern | null;
   readonly paperPat: CanvasPattern | null;
 }
 
@@ -1088,11 +1318,14 @@ const HISTORIC_WOODLAND_GROVES: readonly (readonly [number, number, number, numb
   [14.2, 16.3, 18, 24],   // Foret de Fontainebleau
   [14.5, 13.4, 17, 22],   // Foret de Compiegne
   [12.9, 18.2, 18, 24],   // Foret d'Orleans
+  [17.9, 14.7, 17, 22],   // Foret d'Argonne
+  [19.2, 17.6, 17, 22],   // Foret de Haye / Lorraine woods
   // Benelux & Rhineland historic woods
   [19.25, 10.42, 15, 20], // Foret de Soignes (Brussels)
   [21.15, 6.55, 19, 26],  // Veluwe (Arnhem)
   [22.45, 10.45, 22, 34], // Hurtgen Forest
-  [20.2, 8.15, 15, 18],   // Kempen pines
+  [20.2, 8.15, 16, 20],   // Kempen pines
+  [22.9, 7.6, 17, 22],    // Reichswald
   // Burgundy, Jura, Alps, Germany woods
   [17.35, 21.65, 24, 34], // Morvan
   [19.35, 22.85, 22, 30], // Jura
@@ -1102,6 +1335,7 @@ const HISTORIC_WOODLAND_GROVES: readonly (readonly [number, number, number, numb
   [27.8, 19.6, 22, 28],   // Franconian woods
   [7.4, 28.4, 24, 30],    // Landes pine forest (Aquitaine)
   [7.6, 29.8, 22, 26],    // Landes south
+  [10.2, 23.8, 17, 20],   // Charente woods
 ];
 
 // Gentle decorative hills & neutral Alpine/Pyrenees spines (supplements all 64 engine 'rough' hexes)
@@ -1113,6 +1347,8 @@ const SUPPLEMENTAL_MOUNTAIN_CHAINS: readonly {
   // Gentle Suisse Normande / Perche hills in Normandy
   { width: 11, weight: 0.36, pts: [[8.3, 14.0], [8.9, 14.2], [9.55, 14.5]] },
   { width: 10, weight: 0.34, pts: [[10.4, 15.2], [11.1, 15.4]] },
+  // Gentle English Downs & Cotswolds (neutral Britain)
+  { width: 10, weight: 0.32, pts: [[5.2, 2.2], [7.2, 2.4], [9.4, 2.7], [11.2, 2.5]] },
   // Neutral Swiss & Italian Alps
   { width: 22, weight: 0.92, pts: [[22.1, 25.0], [23.3, 24.6], [24.8, 24.4], [26.3, 24.6], [27.9, 25.2], [29.4, 25.4]] },
   { width: 20, weight: 0.85, pts: [[22.4, 26.4], [23.6, 26.0], [25.2, 25.8], [26.8, 26.1], [28.6, 26.4]] },
@@ -1135,6 +1371,8 @@ function getEngravedTerrainCache(
   const peaks: EngravedPeak[] = [];
   const bocageCenters: Point2D[] = [];
   const polderCenters: Point2D[] = [];
+  const clearCopses: EngravedTree[] = [];
+  const clearCurls: ClearRollingCurl[] = [];
 
   const addGrove = (cx: number, cy: number, rad: number, count: number, seedBase: number) => {
     mossSpots.push({ x: cx, y: cy, rad });
@@ -1187,6 +1425,34 @@ function getEngravedTerrainCache(
       bocageCenters.push(c);
     } else if (tile.terrain === 'polder') {
       polderCenters.push(c);
+    } else if (tile.terrain === 'clear') {
+      // Delicate European countryside accents on clear plains (unmistakably lighter than forest/rough hexes)
+      const hCopse = deterministicHash2D(tile.col, tile.row, 211);
+      if (hCopse > 0.54) {
+        const bx = c.x + (deterministicHash2D(tile.col, tile.row, 223) - 0.5) * 24;
+        const by = c.y + (deterministicHash2D(tile.col, tile.row, 227) - 0.5) * 22;
+        const cnt = hCopse > 0.8 ? 3 : 2;
+        for (let k = 0; k < cnt; k += 1) {
+          const ang = deterministicHash2D(tile.col + k, tile.row, 229) * Math.PI * 2;
+          const dist = k === 0 ? 0 : 2.3 + deterministicHash2D(tile.col, tile.row + k, 233) * 2.2;
+          clearCopses.push({
+            x: bx + Math.cos(ang) * dist,
+            y: by + Math.sin(ang) * dist,
+            r: 1.65 + deterministicHash2D(tile.col, tile.row, 239 + k) * 0.8,
+            color: TREE_PALETTE[(seed + k) % TREE_PALETTE.length] ?? '#86AA66',
+          });
+        }
+      }
+      const hCurl = deterministicHash2D(tile.col, tile.row, 251);
+      if (hCurl > 0.52) {
+        clearCurls.push({
+          x: c.x + (deterministicHash2D(tile.col, tile.row, 257) - 0.5) * 20,
+          y: c.y + (deterministicHash2D(tile.col, tile.row, 263) - 0.5) * 18,
+          w: 7.5 + deterministicHash2D(tile.col, tile.row, 269) * 6.5,
+          h: 2.2 + deterministicHash2D(tile.col, tile.row, 271) * 1.8,
+          rot: (deterministicHash2D(tile.col, tile.row, 277) - 0.5) * 0.45,
+        });
+      }
     }
   }
 
@@ -1241,6 +1507,16 @@ function getEngravedTerrainCache(
   // Painter-sort peaks North -> South so foreground southern slopes naturally overlap northern peaks!
   peaks.sort((a, b) => a.y - b.y);
 
+  const lakes = RAW_LAKES.map((poly) => ptsFromGeo(poly, 2, true, HEX_SIZE));
+  const canals = RAW_CANALS.map((pts) => ptsFromGeo(pts, 1, false, HEX_SIZE));
+  const valleyWashes = RAW_VALLEY_WASHES.map((v) => ({
+    color: v.color,
+    width: v.width,
+    pts: ptsFromGeo(v.pts, 2, false, HEX_SIZE),
+  }));
+  const bathymetry = RAW_BATHYMETRY.map((pts) => ptsFromGeo(pts, 2, false, HEX_SIZE));
+  const ruralLanes = RAW_RURAL_LANES.map((pts) => ptsFromGeo(pts, 2, false, HEX_SIZE));
+
   cachedEngravedTerrain = {
     hexCount: hexes.length,
     trees,
@@ -1248,6 +1524,13 @@ function getEngravedTerrainCache(
     peaks,
     bocageCenters,
     polderCenters,
+    clearCopses,
+    clearCurls,
+    lakes,
+    canals,
+    valleyWashes,
+    bathymetry,
+    ruralLanes,
   };
   return cachedEngravedTerrain;
 }
@@ -1255,7 +1538,7 @@ function getEngravedTerrainCache(
 function getCartographicPatterns(ctx: CanvasRenderingContext2D): CartographicPatterns {
   if (cachedPatterns !== null) return cachedPatterns;
   if (typeof document === 'undefined') {
-    cachedPatterns = { bocagePat: null, paperPat: null };
+    cachedPatterns = { bocagePat: null, clearFarmPat: null, paperPat: null };
     return cachedPatterns;
   }
 
@@ -1294,7 +1577,40 @@ function getCartographicPatterns(ctx: CanvasRenderingContext2D): CartographicPat
     }
   }
 
-  // 2. Native 1:1 device-pixel matte GMT cardstock linen weave (applied in screen-space, never upscaled)
+  // 2. Ultra-subtle 3x HiDPI European open-countryside agricultural field-parcel texture (for clear plains)
+  const fCan = document.createElement('canvas');
+  fCan.width = 168;
+  fCan.height = 168;
+  const fc = fCan.getContext('2d');
+  let clearFarmPat: CanvasPattern | null = null;
+  if (fc !== null) {
+    fc.scale(3, 3);
+    // Faint warm/sage crop-field washes (barely-there European patchwork!)
+    fc.fillStyle = 'rgba(208, 214, 174, 0.16)';
+    fc.fillRect(3, 4, 18, 13);
+    fc.fillRect(30, 26, 20, 15);
+    fc.fillStyle = 'rgba(226, 210, 172, 0.16)';
+    fc.fillRect(25, 6, 22, 14);
+    fc.fillRect(6, 32, 19, 17);
+
+    // Delicate pale field-boundary hairlines
+    fc.strokeStyle = 'rgba(148, 136, 102, 0.15)';
+    fc.lineWidth = 0.45;
+    fc.beginPath();
+    fc.moveTo(2, 18); fc.lineTo(26, 16); fc.lineTo(24, 3);
+    fc.moveTo(26, 16); fc.lineTo(52, 22);
+    fc.moveTo(14, 17); fc.lineTo(17, 36); fc.lineTo(4, 41);
+    fc.moveTo(17, 36); fc.lineTo(44, 44); fc.lineTo(49, 24);
+    fc.moveTo(31, 41); fc.lineTo(34, 54);
+    fc.stroke();
+
+    clearFarmPat = ctx.createPattern(fCan, 'repeat');
+    if (clearFarmPat !== null && typeof DOMMatrix !== 'undefined' && 'setTransform' in clearFarmPat) {
+      clearFarmPat.setTransform(new DOMMatrix().scale(1 / 3));
+    }
+  }
+
+  // 3. Native 1:1 device-pixel matte GMT cardstock linen weave (applied in screen-space, never upscaled)
   const pCan = document.createElement('canvas');
   pCan.width = 64;
   pCan.height = 64;
@@ -1320,7 +1636,7 @@ function getCartographicPatterns(ctx: CanvasRenderingContext2D): CartographicPat
     paperPat = ctx.createPattern(pCan, 'repeat');
   }
 
-  cachedPatterns = { bocagePat, paperPat };
+  cachedPatterns = { bocagePat, clearFarmPat, paperPat };
   return cachedPatterns;
 }
 
@@ -1461,8 +1777,9 @@ function drawTaperedRiver(
 
 /**
  * Pure-vector Zero-Blob Engraved GMT Boardgame basemap rendered live at native Retina DPI (up to 3x DPR * zoom).
- * Combines exact traced Western Europe coastlines, copperplate water-lining, feathered bocage,
- * painter-sorted concave alpine peaks, cohesive scalloped woodland tree clusters, and 34 tapered rivers.
+ * Combines exact traced Western Europe coastlines, maritime bathymetry, copperplate water-lining,
+ * alluvial valley grading, cultivated European plains, feathered bocage, Alpine lakes & canals,
+ * painter-sorted concave alpine peaks, cohesive scalloped woodland clusters, and 37 tapered rivers.
  */
 export function drawGmtVectorBasemap(
   ctx: CanvasRenderingContext2D,
@@ -1474,12 +1791,14 @@ export function drawGmtVectorBasemap(
 ): void {
   const bounds = getMapWorldBounds(HEX_SIZE);
   const landPath = getGmtLandPath();
+  const terrain = getEngravedTerrainCache(hexes, centers);
+  const patterns = getCartographicPatterns(ctx);
 
   // 1. Classic GMT sky-blue sea
   ctx.fillStyle = '#A4C8DE';
   ctx.fillRect(0, 0, bounds.width, bounds.height);
 
-  // 2. Subtle maritime graticule over sea
+  // 2. Subtle maritime graticule, compass rhumb bearings & engraved bathymetry depth contours over sea
   ctx.save();
   ctx.strokeStyle = 'rgba(40, 74, 98, 0.16)';
   ctx.lineWidth = 0.55 / Math.max(1, zoom * 0.65);
@@ -1499,6 +1818,28 @@ export function drawGmtVectorBasemap(
     ctx.lineTo(endGX, gy);
   }
   ctx.stroke();
+
+  // Faint compass rhumb lines radiating from Bay of Biscay compass rose
+  const compassPt = geoToWorld(2.4, 21.8, HEX_SIZE);
+  ctx.strokeStyle = 'rgba(44, 78, 102, 0.09)';
+  ctx.lineWidth = 0.5;
+  ctx.beginPath();
+  for (let k = 0; k < 16; k += 1) {
+    const a = (Math.PI / 8) * k;
+    ctx.moveTo(compassPt.x + Math.cos(a) * 28, compassPt.y + Math.sin(a) * 28);
+    ctx.lineTo(compassPt.x + Math.cos(a) * 460, compassPt.y + Math.sin(a) * 460);
+  }
+  ctx.stroke();
+
+  // Engraved pale maritime fathom/bathymetry contours
+  ctx.strokeStyle = 'rgba(62, 106, 134, 0.28)';
+  ctx.lineWidth = 0.65;
+  ctx.setLineDash([5, 4]);
+  for (const bath of terrain.bathymetry) {
+    if (!polylineIntersectsRect(bath, vis)) continue;
+    tracePolyPath(ctx, bath, false);
+    ctx.stroke();
+  }
   ctx.restore();
 
   if (landPath === null) return;
@@ -1527,22 +1868,87 @@ export function drawGmtVectorBasemap(
   ctx.fill(landPath, 'evenodd');
   ctx.clip(landPath, 'evenodd');
 
-  // 4a. Crisp sunlit inner coastal shore gleam
-  ctx.strokeStyle = 'rgba(255, 253, 244, 0.85)';
+  // 4a. Subtle European cultivated farmland patchwork texture across open plains
+  if (patterns.clearFarmPat !== null) {
+    ctx.fillStyle = patterns.clearFarmPat;
+    ctx.fillRect(vis.minX, vis.minY, vis.maxX - vis.minX, vis.maxY - vis.minY);
+  }
+
+  // 4b. Soft borderless river-valley meadow & chalk upland tonal grading (eliminates flat cream)
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const wash of terrain.valleyWashes) {
+    if (!polylineIntersectsRect(wash.pts, vis)) continue;
+    ctx.strokeStyle = wash.color;
+    ctx.lineWidth = wash.width;
+    tracePolyPath(ctx, wash.pts, false);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 4c. Crisp sunlit inner coastal shore gleam
+  ctx.strokeStyle = 'rgba(255, 253, 244, 0.82)';
   ctx.lineWidth = 2.8;
   ctx.stroke(landPath);
 
-  // 4b. Subtle neutral-country paper tint (Britain, Denmark, Switzerland, Spain, Italy)
-  ctx.fillStyle = 'rgba(206, 202, 188, 0.34)';
+  // 4d. Subtle neutral-country paper tint (Britain, Denmark, Switzerland, Spain, Italy)
+  ctx.fillStyle = 'rgba(206, 202, 188, 0.32)';
   for (const poly of atlasGeo.neutralPolys) {
     tracePolyPath(ctx, poly, true);
     ctx.fill();
   }
 
-  const terrain = getEngravedTerrainCache(hexes, centers);
-  const patterns = getCartographicPatterns(ctx);
+  // 4e. Delicate open-countryside rolling contour curls & tiny roadside copses on clear plains
+  const clearAlpha = Math.min(1, Math.max(0.35, (zoom - 0.75) / 0.55));
+  ctx.save();
+  ctx.strokeStyle = `rgba(148, 122, 82, ${(0.24 * clearAlpha).toFixed(3)})`;
+  ctx.lineWidth = 0.52;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (const curl of terrain.clearCurls) {
+    if (curl.x < vis.minX - 15 || curl.x > vis.maxX + 15 || curl.y < vis.minY - 15 || curl.y > vis.maxY + 15) {
+      continue;
+    }
+    const cos = Math.cos(curl.rot);
+    const sin = Math.sin(curl.rot);
+    const lx = curl.x - curl.w * 0.5 * cos;
+    const ly = curl.y - curl.w * 0.5 * sin;
+    const rx = curl.x + curl.w * 0.5 * cos;
+    const ry = curl.y + curl.w * 0.5 * sin;
+    const cx = curl.x + curl.h * sin;
+    const cy = curl.y - curl.h * cos;
+    ctx.moveTo(lx, ly);
+    ctx.quadraticCurveTo(cx, cy, rx, ry);
+  }
+  ctx.stroke();
 
-  // 4c. Seamless feathered Normandy & Brittany bocage + crisp 3x HiDPI hedgerow patchwork
+  // Tiny 2-3 tree roadside copses on clear hexes (visually distinct from 36-tree forest hexes)
+  const visCopses: EngravedTree[] = [];
+  for (const cp of terrain.clearCopses) {
+    if (cp.x < vis.minX - 6 || cp.x > vis.maxX + 6 || cp.y < vis.minY - 6 || cp.y > vis.maxY + 6) continue;
+    visCopses.push(cp);
+  }
+  if (visCopses.length > 0) {
+    ctx.globalAlpha = 0.62 * clearAlpha;
+    for (const t of visCopses) {
+      ctx.fillStyle = t.color;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(48, 76, 36, 0.45)';
+    ctx.lineWidth = 0.42;
+    ctx.beginPath();
+    for (const t of visCopses) {
+      ctx.moveTo(t.x + Math.cos(-0.2) * t.r, t.y + Math.sin(-0.2) * t.r);
+      ctx.arc(t.x, t.y, t.r, -0.2, Math.PI * 0.88);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 4f. Seamless feathered Normandy & Brittany bocage + crisp 3x HiDPI hedgerow patchwork
   if (terrain.bocageCenters.length > 0) {
     const visibleBocage: Point2D[] = [];
     for (const c of terrain.bocageCenters) {
@@ -1577,11 +1983,11 @@ export function drawGmtVectorBasemap(
     }
   }
 
-  // 4d. Dutch & Flemish polder wetland drainage ticks
+  // 4g. Dutch & Flemish polder wetland drainage ticks
   if (terrain.polderCenters.length > 0) {
     const polderAlpha = Math.min(1, Math.max(0.4, (zoom - 0.7) / 0.6));
     ctx.save();
-    ctx.strokeStyle = `rgba(54, 108, 138, ${(0.36 * polderAlpha).toFixed(3)})`;
+    ctx.strokeStyle = `rgba(54, 108, 138, ${(0.38 * polderAlpha).toFixed(3)})`;
     ctx.lineWidth = 0.65;
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -1599,7 +2005,22 @@ export function drawGmtVectorBasemap(
     ctx.restore();
   }
 
-  // 4e. Painter-sorted Hand-Engraved Concave Alpine Peaks & Hills (zero blobs!)
+  // 4h. Faint hairline rural lanes (visually subordinate to bold cased gameplay supply highways)
+  if (zoom >= 1.1) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(146, 126, 94, 0.25)';
+    ctx.lineWidth = 0.62;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const lane of terrain.ruralLanes) {
+      if (!polylineIntersectsRect(lane, vis)) continue;
+      tracePolyPath(ctx, lane, false);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 4i. Painter-sorted Hand-Engraved Concave Alpine Peaks & Hills (zero blobs!)
   ctx.save();
   for (const pk of terrain.peaks) {
     if (pk.x < vis.minX - 30 || pk.x > vis.maxX + 30 || pk.y < vis.minY - 30 || pk.y > vis.maxY + 30) {
@@ -1609,7 +2030,7 @@ export function drawGmtVectorBasemap(
   }
   ctx.restore();
 
-  // 4f. Cohesive Overlapping Scalloped Tree-Cluster Woodlands (zero jellybean blobs!)
+  // 4j. Cohesive Overlapping Scalloped Tree-Cluster Woodlands (zero jellybean blobs!)
   ctx.save();
   for (const spot of terrain.mossSpots) {
     if (
@@ -1638,7 +2059,6 @@ export function drawGmtVectorBasemap(
     visTrees.push(t);
   }
   if (visTrees.length > 0) {
-    // Batched SE canopy drop shadows
     ctx.fillStyle = 'rgba(42, 68, 30, 0.21)';
     ctx.beginPath();
     for (const t of visTrees) {
@@ -1647,7 +2067,6 @@ export function drawGmtVectorBasemap(
     }
     ctx.fill();
 
-    // Natural varied woodland green crowns
     for (const t of visTrees) {
       ctx.fillStyle = t.color;
       ctx.beginPath();
@@ -1655,7 +2074,6 @@ export function drawGmtVectorBasemap(
       ctx.fill();
     }
 
-    // Crisp hand-inked SE scalloped crown arcs
     ctx.strokeStyle = 'rgba(46, 76, 34, 0.54)';
     ctx.lineWidth = 0.56;
     ctx.lineCap = 'round';
@@ -1666,7 +2084,6 @@ export function drawGmtVectorBasemap(
     }
     ctx.stroke();
 
-    // Delicate NW sunlit crown flecks
     ctx.fillStyle = 'rgba(218, 236, 168, 0.46)';
     ctx.beginPath();
     for (const t of visTrees) {
@@ -1680,7 +2097,19 @@ export function drawGmtVectorBasemap(
   }
   ctx.restore();
 
-  // 4g. 34 Razor-sharp tapered Western European rivers & tributaries
+  // 4k. Historic European Canals (thin teal-blue dashed-lock hydrography)
+  ctx.save();
+  ctx.strokeStyle = 'rgba(56, 118, 152, 0.56)';
+  ctx.lineWidth = 0.88;
+  ctx.setLineDash([4.5, 2.0]);
+  for (const canal of terrain.canals) {
+    if (!polylineIntersectsRect(canal, vis)) continue;
+    tracePolyPath(ctx, canal, false);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 4l. 37 Razor-sharp tapered Western European rivers & tributaries
   for (const [name, pts] of Object.entries(atlasGeo.rivers)) {
     if (!polylineIntersectsRect(pts, vis)) continue;
     const isMinor = MINOR_TRIBUTARIES.has(name);
@@ -1690,7 +2119,6 @@ export function drawGmtVectorBasemap(
     } else if (isRhine) {
       drawTaperedRiver(ctx, pts, 3.3, 1.85, '#64A3D0', '#204A6B');
     } else {
-      // Meuse/Moselle/Rhone flow south-to-north or north-to-south; taper smoothly
       const reverseTaper = name === 'meuse' || name === 'moselle' || name === 'rhone';
       drawTaperedRiver(
         ctx,
@@ -1702,6 +2130,19 @@ export function drawGmtVectorBasemap(
       );
     }
   }
+
+  // 4m. Major European Alpine & Coastal Lakes (Lake Geneva, Constance, Neuchatel, etc.)
+  ctx.save();
+  ctx.fillStyle = '#7DB4D6';
+  ctx.strokeStyle = '#244F70';
+  ctx.lineWidth = 0.85;
+  for (const lake of terrain.lakes) {
+    if (!polylineIntersectsRect(lake, vis)) continue;
+    tracePolyPath(ctx, lake, true);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
 
   ctx.restore();
 
