@@ -43,6 +43,8 @@ export interface HqSupplyDrawerProps {
   readonly onExportSaveJson: () => string;
   readonly onImportSaveJson: (json: string) => { readonly ok: boolean; readonly error?: string };
   readonly onNewCampaign: () => void;
+  readonly hasScheduledConference?: boolean;
+  readonly onOpenCommanderMeeting?: (mode: 'conference' | 'one_on_one') => void;
 }
 
 interface FeedbackBanner {
@@ -362,6 +364,8 @@ export function HqSupplyDrawer({
   onExportSaveJson,
   onImportSaveJson,
   onNewCampaign,
+  hasScheduledConference = false,
+  onOpenCommanderMeeting,
 }: HqSupplyDrawerProps) {
   const [activeTab, setActiveTab] = useState<HqSupplyTab>(initialTab);
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
@@ -1635,6 +1639,29 @@ export function HqSupplyDrawer({
                   immediately. Overcast/Snow delays destinations &gt;6 road hexes from an active
                   port to next turn. Frontline Corps visits are available inside each Corps drawer.
                 </p>
+
+                {onOpenCommanderMeeting !== undefined && (
+                  <div className="flex flex-col gap-1.5">
+                    {hasScheduledConference && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCommanderMeeting('conference')}
+                        className="min-h-[44px] w-full px-2.5 py-2 bg-[var(--accent-crimson)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:brightness-110"
+                        style={{ fontFamily: 'var(--font-mono)' }}
+                      >
+                        ▸ CONVENE ALLIED COMMANDERS CONFERENCE (!)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenCommanderMeeting('one_on_one')}
+                      className="min-h-[44px] w-full px-2.5 py-2 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:brightness-110"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    >
+                      ▸ OPEN 1-ON-1 COMMANDER SIT-DOWN ({view.commanderVisitUsedThisTurn ? '0/1' : '1/1'})
+                    </button>
+                  </div>
+                )}
 
                 {view.pendingCommanderVisit !== null && (
                   <div

@@ -541,6 +541,13 @@ export type CommanderVisitTarget =
   | { readonly kind: 'frontline_corps'; readonly corpsId: string }
   | { readonly kind: 'rear_hq'; readonly stakeholder: 'airBarons' | 'washington' };
 
+export type CommanderAgendaTopicId =
+  | 'fuel_main_effort'
+  | 'objectives_tempo'
+  | 'air_support'
+  | 'coalition_press'
+  | 'reinforcements_ports';
+
 export interface DispatchReplyOption {
   id: string;
   label: string;
@@ -707,7 +714,22 @@ export type OrderPacket =
       readonly targetRow: number;
       readonly wings: 1 | 2;
     }
-  | { readonly type: 'COMMANDER_VISIT'; readonly side: Side; readonly target: CommanderVisitTarget }
+  | {
+      readonly type: 'COMMANDER_VISIT';
+      readonly side: Side;
+      readonly target: CommanderVisitTarget;
+      readonly directive?: 'push' | 'refit';
+    }
+  | {
+      readonly type: 'RESOLVE_COMMANDER_CONFERENCE';
+      readonly side: Side;
+      readonly conferenceKey: string;
+      readonly decisions: readonly {
+        readonly topicId: CommanderAgendaTopicId;
+        readonly optionId: string;
+      }[];
+      readonly skippedUrgentTopics: readonly CommanderAgendaTopicId[];
+    }
   | {
       readonly type: 'TRANSFER_DIV';
       readonly side: Side;

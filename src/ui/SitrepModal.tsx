@@ -33,6 +33,7 @@ export interface SitrepModalProps {
   readonly view: PublicCampaignView;
   readonly recentLogEntries?: readonly string[];
   readonly initialSeat?: StaffSeatId;
+  readonly scheduledConferenceTitle?: string | null;
   readonly onClose: () => void;
   readonly onReplyDispatch: (
     instanceId: string,
@@ -40,6 +41,7 @@ export interface SitrepModalProps {
   ) => { readonly ok: boolean; readonly error?: string };
   readonly onOpenHqTab?: (tab: HqSupplyTab) => void;
   readonly onJumpToMap?: (target: MapJumpTarget, returnSeat: StaffSeatId) => void;
+  readonly onOpenCommanderMeeting?: (mode: 'conference' | 'one_on_one') => void;
 }
 
 interface FeedbackBanner {
@@ -219,10 +221,12 @@ export function SitrepModal({
   view,
   recentLogEntries,
   initialSeat = 'bedell_smith',
+  scheduledConferenceTitle,
   onClose,
   onReplyDispatch,
   onOpenHqTab,
   onJumpToMap,
+  onOpenCommanderMeeting,
 }: SitrepModalProps) {
   const digest = useMemo(
     () => buildMorningBriefingDigest(view, recentLogEntries),
@@ -1041,7 +1045,17 @@ export function SitrepModal({
         </div>
 
         {/* Pinned Bottom Footer CTA */}
-        <footer className="p-2 bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] shrink-0">
+        <footer className="p-2 bg-[var(--bg-card)] border-t-[1.5px] border-[var(--ink-primary)] shrink-0 flex flex-col gap-1.5">
+          {scheduledConferenceTitle != null && onOpenCommanderMeeting !== undefined && (
+            <button
+              type="button"
+              onClick={() => onOpenCommanderMeeting('conference')}
+              className="min-h-[46px] w-full px-3 py-2 bg-[var(--accent-crimson)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[11px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:brightness-110 transition-all truncate"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              ▸ CONVENING: {scheduledConferenceTitle} →
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}

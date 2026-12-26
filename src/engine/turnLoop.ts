@@ -48,6 +48,7 @@ import type {
   WeatherType,
 } from './types.ts';
 import { SeededRNG, canonicalStringify, computeStateHash } from './rng.ts';
+import { applyCommanderConference } from './commanderMeetings.ts';
 import {
   applyPocketAttrition,
   canAddDivisionToCorps,
@@ -240,6 +241,7 @@ const COMMAND_LOGISTICS_ORDER_TYPES: ReadonlySet<OrderPacket['type']> = new Set(
   'ASSIGN_AIR',
   'ASSIGN_STRATEGIC_AIR_MISSION',
   'COMMANDER_VISIT',
+  'RESOLVE_COMMANDER_CONFERENCE',
   'TRANSFER_DIV',
   'REINFORCE_DIV',
   'REBUILD_DIV',
@@ -251,6 +253,7 @@ const COMMAND_LOGISTICS_ORDER_TYPES: ReadonlySet<OrderPacket['type']> = new Set(
 ]);
 
 const OPERATIONAL_ORDER_TYPES: ReadonlySet<OrderPacket['type']> = new Set([
+  'RESOLVE_COMMANDER_CONFERENCE',
   'MOVE_DIVISION',
   'MOVE_CORPS_HQ',
   'SET_CORPS_STANDING_ORDER',
@@ -1802,6 +1805,58 @@ export function applyOrder(
       const res = executeCommanderVisit(next, order.target);
       if (!res.ok) {
         return { ok: false, state, events: [], error: res.error ?? "Commander's Flight failed" };
+      }
+      if (order.directive === 'refit' && order.target.kind === 'army_group') {
+        const cmd = order.target.commander;
+        // Replace offensive push bonus with deeper Trust/coalition recovery + -10 fatigue relief
+        if (next.armyGroupVisitBonus === cmd) {
+          next.armyGroupVisitBonus = null;
+        }
+        const rel = next.hiddenRelationships.commanders[cmd];
+        rel.trustLevel = Math.min(100, rel.trustLevel + 4);
+        rel.personalFriction = Math.max(0, rel.personalFriction - 6);
+        next.hiddenRelationships.coalitionCohesion = Math.min(
+          100,
+          next.hiddenRelationships.coalitionCohesion + 4,
+        );
+        const targetAg =
+          cmd === 'montgomery'
+            ? 'ag_21uk'
+            : cmd === 'devers'
+              ? 'ag_6us'
+              : 'ag_12us';
+        for (const corps of next.corps) {
+          if (corps.side !== 'allies' || corps.armyGroup !== targetAg) continue;
+          if (cmd === 'patton' && corps.army !== '3rd_us') continue;
+          for (const div of corps.divisions) {
+            if (isActiveDivision(div)) {
+              div.fatigue = Math.max(0, div.fatigue - 10);
+            }
+          }
+        }
+        next.battleLog.push(
+          `1-on-1 Sit-Down with ${cmd.toUpperCase()}: Smoothed coalition friction and relieved -10 fatigue across forward divisions.`,
+        );
+      }
+      events.push(...res.events);
+      finalizeImmediateOutcomeIfCollapsed(next, events);
+      break;
+    }
+
+    case 'RESOLVE_COMMANDER_CONFERENCE': {
+      const res = applyCommanderConference(
+        next,
+        order.conferenceKey,
+        order.decisions,
+        order.skippedUrgentTopics,
+      );
+      if (!res.ok) {
+        return {
+          ok: false,
+          state,
+          events: [],
+          error: res.error ?? 'Unable to resolve Allied Commanders Conference',
+        };
       }
       events.push(...res.events);
       finalizeImmediateOutcomeIfCollapsed(next, events);

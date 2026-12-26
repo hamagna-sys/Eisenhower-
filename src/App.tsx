@@ -65,13 +65,16 @@ import {
   saveCampaignToStorage,
 } from './ui/saveStorage.ts';
 import type { SavedCampaignSummary } from './ui/saveStorage.ts';
+import { getScheduledCommanderConference } from './engine/commanderMeetings.ts';
+import { CommanderMeetingModal } from './ui/CommanderMeetingModal.tsx';
+import type { CommanderMeetingMode } from './ui/CommanderMeetingModal.tsx';
 import { SitrepModal } from './ui/SitrepModal.tsx';
 import type { MapJumpTarget, StaffSeatId } from './ui/sitrepBriefing.ts';
 import { TurnZeroWizard } from './ui/TurnZeroWizard.tsx';
 import { FiveStarRing, UnitInsignia } from './ui/UnitInsignia.tsx';
 
 type AppScreen = 'wizard' | 'play';
-type ActiveModal = 'none' | 'theater_summary' | 'sitrep' | 'hq';
+type ActiveModal = 'none' | 'theater_summary' | 'sitrep' | 'hq' | 'commanders';
 
 interface SelectionState {
   readonly divisionId: string | null;
@@ -400,6 +403,8 @@ export function App() {
     undefined,
   );
   const [meetingReturnSeat, setMeetingReturnSeat] = useState<StaffSeatId | null>(null);
+  const [commanderMeetingMode, setCommanderMeetingMode] =
+    useState<CommanderMeetingMode>('conference');
   const [statusNotice, setStatusNotice] = useState<string | null>(boot.statusNotice);
   const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
 
@@ -409,6 +414,13 @@ export function App() {
   const nextFocusNonce = useCallback(() => {
     focusNonceRef.current += 1;
     return focusNonceRef.current;
+  }, []);
+
+  const handleOpenCommanderMeeting = useCallback((mode: CommanderMeetingMode) => {
+    setMeetingReturnSeat(null);
+    setInspectedCorpsId(null);
+    setCommanderMeetingMode(mode);
+    setActiveModal('commanders');
   }, []);
 
   const handleJumpToMapFromMeeting = useCallback(
@@ -556,6 +568,11 @@ export function App() {
   const publicView = useMemo(
     () => (campaignState !== null ? toPublicCampaignView(campaignState) : null),
     [campaignState],
+  );
+
+  const scheduledConference = useMemo(
+    () => (publicView !== null ? getScheduledCommanderConference(publicView) : null),
+    [publicView],
   );
 
   const currentVP = useMemo(
@@ -1928,14 +1945,20 @@ export function App() {
               setHqInitialTab('staff');
               setActiveModal('hq');
             }}
-            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer transition-colors ${
-              activeModal === 'hq' && hqInitialTab === 'staff'
+            className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer transition-colors ${
+              (activeModal === 'hq' && hqInitialTab === 'staff') || activeModal === 'commanders'
                 ? 'bg-[var(--bg-card)] text-[var(--accent-crimson)]'
                 : 'bg-[var(--bg-paper)] text-[var(--ink-primary)] hover:bg-[var(--bg-card)]'
             }`}
             style={{ fontFamily: 'var(--font-mono)' }}
           >
             <span>STAFF</span>
+            {scheduledConference !== null && (
+              <span
+                aria-label="Allied Commanders Conference convening"
+                className="absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-[var(--accent-crimson)] border border-[#FAF7F0]"
+              />
+            )}
           </button>
 
           <button
@@ -1979,6 +2002,7 @@ export function App() {
             view={publicView}
             recentLogEntries={recentTurnLogEntries}
             initialSeat={meetingReturnSeat ?? 'bedell_smith'}
+            scheduledConferenceTitle={scheduledConference?.title ?? null}
             onClose={() => {
               setMeetingReturnSeat(null);
               setActiveModal('none');
@@ -1990,6 +2014,17 @@ export function App() {
               setActiveModal('hq');
             }}
             onJumpToMap={handleJumpToMapFromMeeting}
+            onOpenCommanderMeeting={handleOpenCommanderMeeting}
+          />
+        )}
+
+        {/* 1B. Allied Army Group Commanders War Council & 1-on-1 Sit-Down Modal */}
+        {activeModal === 'commanders' && (
+          <CommanderMeetingModal
+            view={publicView}
+            initialMode={commanderMeetingMode}
+            onClose={() => setActiveModal('none')}
+            onDispatchOrder={handleDrawerDispatchOrder}
           />
         )}
 
@@ -2004,6 +2039,8 @@ export function App() {
             onExportSaveJson={handleExportSaveJson}
             onImportSaveJson={handleImportSaveJson}
             onNewCampaign={handleNewCampaign}
+            hasScheduledConference={scheduledConference !== null}
+            onOpenCommanderMeeting={handleOpenCommanderMeeting}
           />
         )}
 
