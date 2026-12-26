@@ -110,6 +110,7 @@ import {
   tryTriggerBodenplatte,
   validateShippingMix,
 } from './dispatches.ts';
+import { runObWestAi } from './aiObWest.ts';
 import { buildWesternFrontMap } from '../data/mapWesternFront.ts';
 import {
   ALLIED_LANDING_DEPLOYMENTS,
@@ -126,7 +127,7 @@ import {
   resolveStaffModifiers,
 } from '../data/staffRoster.ts';
 
-export { previewCombatOdds };
+export { previewCombatOdds, runObWestAi };
 
 // ---------------------------------------------------------------------------
 // Public Interfaces & Constants
@@ -3792,9 +3793,12 @@ export function endTurn(state: CampaignState, options?: TurnExecutionOptions): E
   // Step 3: UPDATE_SUPPLY_AND_POCKETS (Scheldt/Antwerp, Dijkstra BFS, fuel drifts, pockets)
   updateSupplyAndLogisticsPoolStep(next, commandAiResult.fuelAllocationDrifts, events);
 
-  // Step 4: RUN_OB_WEST_AI (injectable AxisAiRunner, defaulting to defaultM1AxisAiRunner)
+  // Step 4: RUN_OB_WEST_AI (injectable AxisAiRunner, defaulting to M4 runObWestAi)
   next.phase = 'AI_AND_ADVANCE';
-  const aiRunner = options?.axisAiRunner ?? defaultM1AxisAiRunner;
+  const aiRunner = options?.axisAiRunner ?? runObWestAi;
+  if (aiRunner === runObWestAi) {
+    spawnScheduledWavesForSide(next, dataPack, 'axis', events);
+  }
   events.push(...aiRunner(next, rng, dataPack));
 
   // Step 5: ADVANCE_CALENDAR_AND_WEATHER (calendar, Mulberry restoration, waves, weather, air, delayed visit)
