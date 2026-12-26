@@ -32,13 +32,15 @@ import type { ReachableHexEntry } from '../engine/hexMath.ts';
 import { CommanderPortrait } from './CommanderPortrait.tsx';
 import { UnitInsignia } from './UnitInsignia.tsx';
 import {
-  bakeOption2AtlasBasemap,
   buildAtlasVectorGeometry,
+  buildCanonicalTransportPolylines,
   chaikinSmooth,
   chainEdgeSegments,
   clipToAtlasLandmass,
   drawAlliedSeaSupplyLanes,
+  drawLiveCartographicOverlay,
   drawSecondaryHistoricalTowns,
+  drawVectorFallbackBasemap,
   getAtlasSectorCaption,
   getShaefBasemapUrl,
 } from './mapAtlasBasemap.ts';
@@ -186,6 +188,8 @@ interface StaticMapGeometry {
   readonly centers: readonly Point2D[];
   readonly polygons: readonly (readonly Point2D[])[];
   readonly railLinks: readonly StaticRailLink[];
+  readonly roadPolylines: readonly (readonly Point2D[])[];
+  readonly railPolylines: readonly (readonly Point2D[])[];
   readonly atlasGeo: AtlasVectorGeometry;
 }
 
@@ -230,7 +234,8 @@ function buildStaticMapGeometry(hexes: readonly HexTile[]): StaticMapGeometry {
   }
 
   const atlasGeo = buildAtlasVectorGeometry(HEX_SIZE);
-  return { centers, polygons, railLinks, atlasGeo };
+  const { roadPolylines, railPolylines } = buildCanonicalTransportPolylines(hexes, HEX_SIZE);
+  return { centers, polygons, railLinks, roadPolylines, railPolylines, atlasGeo };
 }
 
 function formatShortDivisionLabel(div: Division): string {
@@ -495,9 +500,8 @@ export function MapViewport(props: MapViewportProps) {
   const drawRafRef = useRef<number | null>(null);
   const wheelSettleTimerRef = useRef<number | null>(null);
 
-  // Build static map geometry once (30x38 hex centers, polygons, rail links, 1944 SHAEF atlas)
+  // Build static map geometry once (30x38 hex centers, polygons, rail links, Option 3 GMT boardgame atlas)
   const staticGeoRef = useRef<StaticMapGeometry | null>(null);
-  const basemapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const basemapImageRef = useRef<HTMLImageElement | null>(null);
   const staticGeo = useMemo(() => {
     if (staticGeoRef.current === null && publicView.hexes.length > 0) {
@@ -666,7 +670,7 @@ export function MapViewport(props: MapViewportProps) {
 
     if (vp.width <= 0 || vp.height <= 0) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const targetW = Math.round(vp.width * dpr);
     const targetH = Math.round(vp.height * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -680,9 +684,9 @@ export function MapViewport(props: MapViewportProps) {
     const cam = cameraRef.current;
     const liveShowDivs = shouldShowDivisions(cam.zoom, lens, selCorps?.id ?? null);
 
-    // 1. Background cartographic sea + cached 1944 SHAEF shaded-relief basemap
+    // 1. Background GMT boardgame sea + high-resolution stitched Option 3 raster + live Retina cartographic ink
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#7A9EB4';
+    ctx.fillStyle = '#A8CBE0';
     ctx.fillRect(0, 0, vp.width, vp.height);
 
     ctx.save();
@@ -692,24 +696,26 @@ export function MapViewport(props: MapViewportProps) {
     const vis = getVisibleWorldRect(cam, vp.width, vp.height, HEX_SIZE * 2.5);
     const hexes = view.hexes;
 
-    if (basemapCanvasRef.current === null && hexes.length > 0) {
-      basemapCanvasRef.current = bakeOption2AtlasBasemap(
+    const rasterImg = basemapImageRef.current;
+    if (rasterImg !== null && rasterImg.complete && rasterImg.naturalWidth > 0) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(rasterImg, 0, 0, MAP_WORLD_BOUNDS.width, MAP_WORLD_BOUNDS.height);
+    } else {
+      drawVectorFallbackBasemap(ctx, geo.atlasGeo);
+    }
+
+    if (hexes.length > 0) {
+      drawLiveCartographicOverlay(
+        ctx,
         hexes,
         geo.centers,
         geo.polygons,
         geo.atlasGeo,
-        1.75,
-        basemapImageRef.current,
-      );
-    }
-
-    if (basemapCanvasRef.current !== null) {
-      ctx.drawImage(
-        basemapCanvasRef.current,
-        0,
-        0,
-        MAP_WORLD_BOUNDS.width,
-        MAP_WORLD_BOUNDS.height,
+        geo.roadPolylines,
+        geo.railPolylines,
+        vis,
+        cam.zoom,
       );
     }
 
@@ -1520,39 +1526,25 @@ export function MapViewport(props: MapViewportProps) {
     syncOverlayTransform,
   ]);
 
-  // Load bundled 1944 SHAEF shaded-relief raster and re-bake cached basemap on image decode & font-ready
+  // Load bundled high-resolution Option 3 GMT boardgame raster and redraw on image decode & font-ready
   useEffect(() => {
     let cancelled = false;
-    const rebake = () => {
-      if (cancelled) return;
-      const { publicView: view, staticGeo: geo } = renderInputsRef.current;
-      if (view.hexes.length > 0) {
-        basemapCanvasRef.current = bakeOption2AtlasBasemap(
-          view.hexes,
-          geo.centers,
-          geo.polygons,
-          geo.atlasGeo,
-          1.75,
-          basemapImageRef.current,
-        );
-        drawCanvasNow();
-      }
-    };
-
     if (typeof Image !== 'undefined') {
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => {
         if (cancelled) return;
         basemapImageRef.current = img;
-        rebake();
+        drawCanvasNow();
       };
       img.src = getShaefBasemapUrl();
     }
 
     if (typeof document !== 'undefined' && 'fonts' in document) {
       void document.fonts.ready.then(() => {
-        rebake();
+        if (!cancelled) {
+          drawCanvasNow();
+        }
       });
     }
     return () => {
@@ -2425,7 +2417,7 @@ export function MapViewport(props: MapViewportProps) {
     <div
       ref={containerRef}
       data-testid="map-viewport"
-      className="relative flex-1 min-h-0 w-full overflow-hidden touch-none select-none bg-[#7A9EB4]"
+      className="relative flex-1 min-h-0 w-full overflow-hidden touch-none select-none bg-[#A8CBE0]"
       style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

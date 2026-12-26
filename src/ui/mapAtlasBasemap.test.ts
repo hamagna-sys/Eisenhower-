@@ -7,6 +7,7 @@ import {
 } from '../data/mapWesternFront.ts';
 import {
   buildAtlasVectorGeometry,
+  buildCanonicalTransportPolylines,
   buildOrderedCorridorPolylines,
   chaikinSmooth,
   chainEdgeSegments,
@@ -17,7 +18,7 @@ import {
   SECONDARY_TOWNS,
 } from './mapAtlasBasemap.ts';
 
-describe('mapAtlasBasemap — Option 2 Western Europe vector geometry & helpers', () => {
+describe('mapAtlasBasemap — Western Europe vector geometry & GMT boardgame basemap helpers', () => {
   it('builds finite closed land polygons, international borders, biomes, and 11 river polylines', () => {
     const geo = buildAtlasVectorGeometry();
     assert.ok(geo.mainland.length >= 60, 'mainland polygon should be smoothly subdivided');
@@ -73,8 +74,11 @@ describe('mapAtlasBasemap — Option 2 Western Europe vector geometry & helpers'
     const hexes = buildWesternFrontMap();
     const rails = buildOrderedCorridorPolylines(hexes, RAIL_CORRIDORS);
     const roads = buildOrderedCorridorPolylines(hexes, ROAD_ONLY_CORRIDORS);
+    const canonical = buildCanonicalTransportPolylines(hexes);
     assert.equal(rails.length, RAIL_CORRIDORS.length);
     assert.equal(roads.length, ROAD_ONLY_CORRIDORS.length);
+    assert.equal(canonical.railPolylines.length, RAIL_CORRIDORS.length);
+    assert.equal(canonical.roadPolylines.length, ROAD_ONLY_CORRIDORS.length);
     for (const line of [...rails, ...roads]) {
       assert.ok(line.length >= 2);
     }
@@ -87,6 +91,6 @@ describe('mapAtlasBasemap — Option 2 Western Europe vector geometry & helpers'
     assert.match(getAtlasSectorCaption({ col: 8, row: 13 }, 1.7), /NORMANDY/);
     assert.match(getAtlasSectorCaption({ col: 19, row: 8 }, 1.4), /BENELUX/);
     assert.match(getAtlasSectorCaption({ col: 15, row: 15 }, 0.8), /WESTERN FRONT/);
-    assert.match(getShaefBasemapUrl(), /maps\/western_front_shaef_1944\.jpg$/);
+    assert.match(getShaefBasemapUrl(), /maps\/western_front_gmt_boardgame\.jpg$/);
   });
 });
