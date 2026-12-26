@@ -66,6 +66,7 @@ import {
 } from './ui/saveStorage.ts';
 import type { SavedCampaignSummary } from './ui/saveStorage.ts';
 import { SitrepModal } from './ui/SitrepModal.tsx';
+import type { MapJumpTarget, StaffSeatId } from './ui/sitrepBriefing.ts';
 import { TurnZeroWizard } from './ui/TurnZeroWizard.tsx';
 import { FiveStarRing, UnitInsignia } from './ui/UnitInsignia.tsx';
 
@@ -395,14 +396,36 @@ export function App() {
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [hqInitialTab, setHqInitialTab] = useState<HqSupplyTab>('supply');
   const [hasUnreadSitrep, setHasUnreadSitrep] = useState<boolean>(false);
+  const [recentTurnLogEntries, setRecentTurnLogEntries] = useState<readonly string[] | undefined>(
+    undefined,
+  );
+  const [meetingReturnSeat, setMeetingReturnSeat] = useState<StaffSeatId | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(boot.statusNotice);
   const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
+
+  const turnStartLogIndexRef = useRef<number>(boot.campaignState?.battleLog.length ?? 0);
 
   const focusNonceRef = useRef<number>(1);
   const nextFocusNonce = useCallback(() => {
     focusNonceRef.current += 1;
     return focusNonceRef.current;
   }, []);
+
+  const handleJumpToMapFromMeeting = useCallback(
+    (target: MapJumpTarget, returnSeat: StaffSeatId) => {
+      setMeetingReturnSeat(returnSeat);
+      setActiveModal('none');
+      setInspectedCorpsId(null);
+      setFocusTarget({
+        col: target.col,
+        row: target.row,
+        zoom: 1.85,
+        nonce: nextFocusNonce(),
+      });
+      setStatusNotice(`Inspecting ${target.label} — tap RETURN TO MEETING when ready.`);
+    },
+    [nextFocusNonce],
+  );
 
   const clearInteractiveModes = useCallback(() => {
     setPreviewDraft(null);
@@ -431,7 +454,9 @@ export function App() {
       setSelection({ divisionId: null, corpsId: null });
       setInspectedCorpsId(null);
       clearInteractiveModes();
-      setActiveModal('none');
+      turnStartLogIndexRef.current = readyState.battleLog.length;
+      setRecentTurnLogEntries([]);
+      setActiveModal('sitrep');
       setHasUnreadSitrep(false);
       setStatusNotice(
         `OVERLORD LAUNCHED • ${LANDING_SITE_LABELS[readyState.overlordPlan.landingSite]} • ${formatDisplayDate(readyState.dateISO)}`,
@@ -461,6 +486,8 @@ export function App() {
     setSelection({ divisionId: null, corpsId: null });
     setInspectedCorpsId(null);
     clearInteractiveModes();
+    turnStartLogIndexRef.current = loaded.state.battleLog.length;
+    setRecentTurnLogEntries(undefined);
     setActiveModal('none');
     setHasUnreadSitrep(false);
     setStatusNotice(
@@ -495,6 +522,8 @@ export function App() {
       setSelection({ divisionId: null, corpsId: null });
       setInspectedCorpsId(null);
       clearInteractiveModes();
+      turnStartLogIndexRef.current = res.state.battleLog.length;
+      setRecentTurnLogEntries(undefined);
       setActiveModal('none');
       setHasUnreadSitrep(hasUnresolvedCurrentDispatch(res.state));
       setStatusNotice(
@@ -1239,6 +1268,11 @@ export function App() {
     ];
     const nextTurn = advancePastBriefingIfClear(result.state, afterEndHistory);
 
+    const prevLogStart = Math.min(turnStartLogIndexRef.current, nextTurn.state.battleLog.length);
+    const turnEvents = nextTurn.state.battleLog.slice(prevLogStart);
+    turnStartLogIndexRef.current = nextTurn.state.battleLog.length;
+    setRecentTurnLogEntries(turnEvents);
+
     setCampaignState(nextTurn.state);
     setOrderHistory(nextTurn.orderHistory);
     saveCampaignToStorage(nextTurn.state, nextTurn.orderHistory);
@@ -1246,15 +1280,19 @@ export function App() {
     clearInteractiveModes();
     setSelection({ divisionId: null, corpsId: null });
     setInspectedCorpsId(null);
-    setHasUnreadSitrep(true);
+    setMeetingReturnSeat(null);
 
     if (nextTurn.state.outcome.status !== 'in_progress') {
+      setHasUnreadSitrep(true);
       setActiveModal('theater_summary');
       setStatusNotice(nextTurn.state.outcome.reason);
     } else if (hasUnresolvedCurrentDispatch(nextTurn.state)) {
+      setHasUnreadSitrep(false);
       setActiveModal('sitrep');
       setStatusNotice(`Turn ${String(nextTurn.state.turn)}: Priority SHAEF cable received.`);
     } else {
+      setHasUnreadSitrep(false);
+      setActiveModal('sitrep');
       setStatusNotice(
         `Turn ${String(nextTurn.state.turn)} (${formatDisplayDate(nextTurn.state.dateISO)}) • Weather: ${formatWeatherShort(nextTurn.state.weather)}.`,
       );
@@ -1386,6 +1424,31 @@ export function App() {
               aria-label="Dismiss status notice"
               className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[13px] font-bold text-[var(--ink-secondary)] cursor-pointer hover:text-[var(--ink-primary)] shrink-0"
               style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {/* Dedicated Non-Overlapping Return-to-Meeting Strip when peeking at Map */}
+        {meetingReturnSeat !== null && activeModal === 'none' && (
+          <div className="shrink-0 px-2 py-1 bg-[var(--accent-navy)] border-b-[1.5px] border-[var(--ink-primary)] flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setInspectedCorpsId(null);
+                setActiveModal('sitrep');
+              }}
+              className="min-h-[44px] flex-1 px-2.5 py-1 bg-[#FAF7F0] text-[var(--accent-navy)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:bg-[var(--bg-card)] text-center whitespace-nowrap"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              ← RETURN TO MEETING
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss return to meeting pill"
+              onClick={() => setMeetingReturnSeat(null)}
+              className="min-w-[44px] min-h-[44px] bg-[var(--bg-paper)] text-[var(--ink-primary)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[14px] font-bold cursor-pointer hover:bg-[var(--bg-card)] shrink-0"
             >
               ×
             </button>
@@ -1910,12 +1973,23 @@ export function App() {
         {/* Milestone 3 Option C Editorial Overlays                            */}
         {/* ------------------------------------------------------------------ */}
 
-        {/* 1. Morning SITREP & Teleprinter Dispatch Dossier Modal */}
+        {/* 1. Morning SHAEF Staff Meeting & Teleprinter Dispatch Dossier Modal */}
         {activeModal === 'sitrep' && (
           <SitrepModal
             view={publicView}
-            onClose={() => setActiveModal('none')}
+            recentLogEntries={recentTurnLogEntries}
+            initialSeat={meetingReturnSeat ?? 'bedell_smith'}
+            onClose={() => {
+              setMeetingReturnSeat(null);
+              setActiveModal('none');
+            }}
             onReplyDispatch={handleReplyDispatch}
+            onOpenHqTab={(tab) => {
+              setMeetingReturnSeat(null);
+              setHqInitialTab(tab);
+              setActiveModal('hq');
+            }}
+            onJumpToMap={handleJumpToMapFromMeeting}
           />
         )}
 
