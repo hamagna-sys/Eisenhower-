@@ -1,0 +1,90 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  RAIL_CORRIDORS,
+  ROAD_ONLY_CORRIDORS,
+  buildWesternFrontMap,
+} from '../data/mapWesternFront.ts';
+import {
+  buildAtlasVectorGeometry,
+  buildOrderedCorridorPolylines,
+  chaikinSmooth,
+  chainEdgeSegments,
+  deterministicHash2D,
+  geoToWorld,
+  getAtlasSectorCaption,
+  SECONDARY_TOWNS,
+} from './mapAtlasBasemap.ts';
+
+describe('mapAtlasBasemap — Option 2 Western Europe vector geometry & helpers', () => {
+  it('builds finite closed land polygons, international borders, biomes, and 11 river polylines', () => {
+    const geo = buildAtlasVectorGeometry();
+    assert.ok(geo.mainland.length >= 60, 'mainland polygon should be smoothly subdivided');
+    assert.ok(geo.britain.length >= 20, 'britain polygon should be smoothly subdivided');
+    assert.equal(geo.islands.length, 6, 'expected 6 Western Europe islands');
+    assert.equal(geo.allLandPolys.length, 9, 'mainland + britain + denmark + 6 islands');
+    assert.equal(geo.neutralPolys.length, 5, 'britain + denmark + switzerland + spain + italy');
+    assert.equal(geo.intlBorders.length, 6, 'expected 6 international border chains');
+
+    for (const poly of geo.allLandPolys) {
+      for (const pt of poly) {
+        assert.ok(Number.isFinite(pt.x) && Number.isFinite(pt.y));
+      }
+    }
+
+    for (const key of ['rhine', 'seine', 'loire', 'rhone', 'meuse', 'moselle', 'somme', 'marne', 'garonne', 'thames', 'saone']) {
+      const river = geo.rivers[key];
+      assert.ok(river !== undefined && river.length >= 4, `expected river polyline for ${key}`);
+    }
+    assert.ok(SECONDARY_TOWNS.length >= 40, 'expected >= 40 secondary historical towns');
+  });
+
+  it('produces deterministic hash values in [0, 1) and preserves open endpoints under chaikinSmooth', () => {
+    const a = deterministicHash2D(9, 13, 11);
+    const b = deterministicHash2D(9, 13, 11);
+    assert.equal(a, b);
+    assert.ok(a >= 0 && a < 1);
+
+    const openPts = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+    ];
+    const smoothed = chaikinSmooth(openPts, 2, false);
+    assert.ok(smoothed.length > openPts.length);
+    assert.deepEqual(smoothed[0], openPts[0]);
+    assert.deepEqual(smoothed[smoothed.length - 1], openPts[openPts.length - 1]);
+  });
+
+  it('chains unordered frontline segments into continuous polylines cleanly', () => {
+    const segs = [
+      { p1: { x: 10, y: 0 }, p2: { x: 20, y: 0 } },
+      { p1: { x: 0, y: 0 }, p2: { x: 10, y: 0 } },
+      { p1: { x: 20, y: 0 }, p2: { x: 20, y: 10 } },
+    ];
+    const chains = chainEdgeSegments(segs);
+    assert.equal(chains.length, 1);
+    assert.equal(chains[0]?.closed, false);
+    assert.equal(chains[0]?.pts.length, 4);
+  });
+
+  it('expands all canonical RAIL_CORRIDORS and ROAD_ONLY_CORRIDORS into smooth polylines', () => {
+    const hexes = buildWesternFrontMap();
+    const rails = buildOrderedCorridorPolylines(hexes, RAIL_CORRIDORS);
+    const roads = buildOrderedCorridorPolylines(hexes, ROAD_ONLY_CORRIDORS);
+    assert.equal(rails.length, RAIL_CORRIDORS.length);
+    assert.equal(roads.length, ROAD_ONLY_CORRIDORS.length);
+    for (const line of [...rails, ...roads]) {
+      assert.ok(line.length >= 2);
+    }
+  });
+
+  it('maps fractional coordinates monotonically and formats dynamic sector captions', () => {
+    const p1 = geoToWorld(7, 11);
+    const p2 = geoToWorld(13, 15);
+    assert.ok(p2.x > p1.x && p2.y > p1.y);
+    assert.match(getAtlasSectorCaption({ col: 8, row: 13 }, 1.7), /NORMANDY/);
+    assert.match(getAtlasSectorCaption({ col: 19, row: 8 }, 1.4), /BENELUX/);
+    assert.match(getAtlasSectorCaption({ col: 15, row: 15 }, 0.8), /WESTERN FRONT/);
+  });
+});
