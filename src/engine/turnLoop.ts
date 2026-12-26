@@ -120,9 +120,6 @@ import {
 } from '../data/oobAllies.ts';
 import { buildAxisReinforcementWaves, buildAxisTurn1Corps } from '../data/oobAxis.ts';
 import {
-  STAFF_SWAP_QUARTER_TURNS,
-  STAFF_SWAP_WASHINGTON_TRUST_COST,
-  getStaffOfficer,
   isValidStaffSelection,
   resolveStaffModifiers,
 } from '../data/staffRoster.ts';
@@ -1998,63 +1995,12 @@ export function applyOrder(
     }
 
     case 'REPLACE_STAFF': {
-      const officer = getStaffOfficer(order.slot, order.optionId);
-      if (officer === undefined) {
-        return {
-          ok: false,
-          state,
-          events: [],
-          error: `Officer '${String(order.optionId)}' is not valid for slot '${String(order.slot)}'`,
-        };
-      }
-      if (next.staff[order.slot] === order.optionId) {
-        return {
-          ok: false,
-          state,
-          events: [],
-          error: `Officer '${officer.name}' already holds slot '${order.slot}'`,
-        };
-      }
-      if (
-        next.lastStaffSwapTurn !== null &&
-        next.turn < next.lastStaffSwapTurn + STAFF_SWAP_QUARTER_TURNS
-      ) {
-        return {
-          ok: false,
-          state,
-          events: [],
-          error: 'General Staff officers may only be replaced once per quarter (12 turns)',
-        };
-      }
-
-      const previousOptionId = next.staff[order.slot];
-      const updatedStaff = {
-        ...next.staff,
-        [order.slot]: order.optionId,
+      return {
+        ok: false,
+        state,
+        events: [],
+        error: 'SHAEF General Staff appointments are fixed historical officers and cannot be swapped.',
       };
-      if (!isValidStaffSelection(updatedStaff)) {
-        return { ok: false, state, events: [], error: 'Resulting staff selection is invalid' };
-      }
-      next.staff = updatedStaff;
-      next.lastStaffSwapTurn = next.turn;
-      adjustStakeholderTrust(next, 'washington', -STAFF_SWAP_WASHINGTON_TRUST_COST);
-
-      next.battleLog.push(
-        `SHAEF General Staff reshuffled: ${officer.name} appointed to ${officer.roleTitle}.`,
-      );
-      events.push({
-        turn: next.turn,
-        phase: next.phase,
-        type: 'STAFF_REPLACED',
-        payload: {
-          slot: order.slot,
-          previousOptionId,
-          newOptionId: order.optionId,
-        },
-      });
-      refreshFogOfWar(next);
-      finalizeImmediateOutcomeIfCollapsed(next, events);
-      break;
     }
 
     case 'SET_POSTURE': {

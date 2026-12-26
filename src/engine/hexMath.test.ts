@@ -913,7 +913,7 @@ describe('Scheldt clearance gate -> Antwerp activation, Dijkstra supply trace, a
     assert.equal(antwerp.portActive, false);
   });
 
-  it('traces Dijkstra supply from active ports/railheads, applies G-4 Lee range bonus, enforces ZOC supply rules, and honors airborne drop override', () => {
+  it('traces Dijkstra supply from active ports/railheads, applies finalPushSupplyBuffer, enforces ZOC supply rules, and honors airborne drop override', () => {
     const state = makeTestState({ hexes: buildClearGrid('allies') });
     // Port at (2, 10)
     const port = getHex(state.hexes, 2, 10);
@@ -934,7 +934,7 @@ describe('Scheldt clearance gate -> Antwerp activation, Dijkstra supply trace, a
 
     // 1. Distance bands: clear cost = 1.0/hex, BASE_SUPPLY_RANGE = 10.0
     const suppliedDiv = makeDivision({ id: 'sup', col: 11, row: 10 }); // dist 9 <= 10 -> supplied
-    const stretchedDiv = makeDivision({ id: 'low', col: 14, row: 10 }); // dist 12 in (10, 15] -> low_fuel
+    const stretchedDiv = makeDivision({ id: 'low', col: 13, row: 10 }); // dist 11 in (10, 15] -> low_fuel
     const distantDiv = makeDivision({ id: 'oos', col: 20, row: 10 }); // dist 18 > 15 -> out_of_supply
     const airborneDrop = makeDivision({
       id: 'ab_drop',
@@ -976,10 +976,11 @@ describe('Scheldt clearance gate -> Antwerp activation, Dijkstra supply trace, a
     assert.equal(airborneDrop.supplyStatus, 'supplied'); // Airborne drop override
     assert.equal(axisDiv.supplyStatus, 'supplied');
 
-    // G-4 J.C.H. Lee (+15% -> 11.5) + finalPushSupplyBuffer (+1.0 -> 12.5) brings dist 12 into supplied!
+    // G-4 J.C.H. Lee carries no staff range buff; finalPushSupplyBuffer (+1.0 -> 11.0) brings dist 11 into supplied!
     state.staff.g4_logistics = 'g4_lee';
+    assert.equal(getSupplyTraceRange(state, 'allies'), BASE_SUPPLY_RANGE);
     state.finalPushSupplyBuffer = true;
-    assert.equal(getSupplyTraceRange(state, 'allies'), 12.5);
+    assert.equal(getSupplyTraceRange(state, 'allies'), BASE_SUPPLY_RANGE + 1.0);
     updateSupplyNetwork(state);
     assert.equal(stretchedDiv.supplyStatus, 'supplied');
 

@@ -27,9 +27,7 @@ import { getHex, hexKey, isActiveDivision, isScheldtCleared } from '../engine/he
 import { REQUISITION_CATALOG } from '../engine/dispatches.ts';
 import {
   STAFF_SLOTS,
-  STAFF_SWAP_QUARTER_TURNS,
   getStaffOfficer,
-  getStaffOptionsForSlot,
 } from '../data/staffRoster.ts';
 import { CommanderPortrait } from './CommanderPortrait.tsx';
 import { FiveStarRing, UnitInsignia } from './UnitInsignia.tsx';
@@ -195,7 +193,7 @@ const PRESS_POSTURE_OPTIONS: readonly {
 
 const STAFF_SLOT_LABELS: Readonly<Record<StaffSlotKey, string>> = {
   cos: 'Chief of Staff (CoS)',
-  g1_personnel: 'G-1 Personnel',
+  g1_personnel: 'Deputy Supreme Commander',
   g2_intel: 'G-2 Intelligence',
   g3_ops: 'G-3 Operations',
   g4_logistics: 'G-4 Logistics',
@@ -379,9 +377,6 @@ export function HqSupplyDrawer({
     useState<StrategicAirMissionType>('rail_interdiction');
   const [selectedMissionWings, setSelectedMissionWings] = useState<1 | 2>(1);
 
-  // STAFF tab inline swap confirmation slot
-  const [confirmSwapSlot, setConfirmSwapSlot] = useState<StaffSlotKey | null>(null);
-
   // SAVE tab local state
   const [exportedJson, setExportedJson] = useState<string>('');
   const [importText, setImportText] = useState<string>('');
@@ -501,14 +496,6 @@ export function HqSupplyDrawer({
     mixDraft.civilianRelief !== view.hqPolicies.shippingMix.civilianRelief;
   const mixSum = mixDraft.fuelAmmo + mixDraft.winterGear + mixDraft.civilianRelief;
 
-  // Derived Staff quarterly swap eligibility
-  const canSwapStaff =
-    !campaignEnded &&
-    (view.lastStaffSwapTurn === null ||
-      view.turn - view.lastStaffSwapTurn >= STAFF_SWAP_QUARTER_TURNS);
-  const nextStaffSwapTurn =
-    view.lastStaffSwapTurn !== null ? view.lastStaffSwapTurn + STAFF_SWAP_QUARTER_TURNS : view.turn;
-
   const handleCopyExport = async () => {
     if (exportedJson.length === 0) return;
     try {
@@ -591,7 +578,6 @@ export function HqSupplyDrawer({
                   setActiveTab(tab.id);
                   setFeedback(null);
                   setConfirmNewCampaign(false);
-                  setConfirmSwapSlot(null);
                 }}
                 className={`shrink-0 flex-1 min-w-[68px] min-h-[44px] px-2 text-[10px] font-bold uppercase tracking-[0.04em] border-b-[3px] whitespace-nowrap cursor-pointer transition-colors ${
                   active
@@ -1838,143 +1824,56 @@ export function HqSupplyDrawer({
                     className="text-[11px] font-bold uppercase tracking-[0.04em] text-[var(--ink-primary)]"
                     style={{ fontFamily: 'var(--font-display)' }}
                   >
-                    SHAEF GENERAL STAFF (6 SLOTS)
+                    SHAEF COMMAND STAFF
                   </h3>
                   <span
-                    className={`px-1.5 py-0.5 text-[8.5px] font-bold uppercase rounded-[2px] border ${
-                      canSwapStaff
-                        ? 'border-[var(--status-good)] text-[var(--status-good)] bg-[var(--status-good)]/10'
-                        : 'border-[var(--border-hairline)] text-[var(--ink-secondary)] bg-[var(--bg-paper)]'
-                    }`}
+                    className="px-1.5 py-0.5 text-[8.5px] font-bold uppercase rounded-[2px] border border-[var(--ink-primary)] text-[var(--accent-navy)] bg-[var(--bg-paper)]"
                     style={{ fontFamily: 'var(--font-mono)' }}
                   >
-                    {canSwapStaff
-                      ? 'QUARTERLY SWAP READY'
-                      : `NEXT SWAP TURN ${String(nextStaffSwapTurn)}`}
+                    HISTORICAL HQ
                   </span>
                 </div>
 
                 <p className="text-[10.5px] leading-snug text-[var(--ink-secondary)]">
-                  Staff reshuffles are permitted once per quarter ({STAFF_SWAP_QUARTER_TURNS} turns)
-                  and carry significant political pushback from Washington.
+                  Senior SHAEF headquarters officers advising Supreme Allied Commander Gen. Dwight
+                  D. Eisenhower.
                 </p>
 
                 <div className="flex flex-col gap-2">
                   {STAFF_SLOTS.map((slot) => {
                     const currentId = view.staff[slot];
                     const currentOfficer = getStaffOfficer(slot, currentId);
-                    const slotOptions = getStaffOptionsForSlot(slot);
-                    const altOfficer = slotOptions.find((o) => o.id !== currentId);
-                    const isConfirming = confirmSwapSlot === slot;
 
                     if (currentOfficer === undefined) return null;
 
                     return (
                       <article
                         key={slot}
-                        className="bg-[var(--bg-paper)] border border-[var(--ink-primary)] rounded-[2px] p-2 flex flex-col gap-1.5"
+                        className="bg-[var(--bg-paper)] border border-[var(--ink-primary)] rounded-[2px] p-2 flex items-start gap-2.5 min-w-0"
                       >
-                        <div className="flex items-start gap-2 min-w-0">
-                          <CommanderPortrait
-                            portraitId={currentOfficer.portraitId}
-                            alt={currentOfficer.name}
-                            size={36}
-                            className="shrink-0 mt-0.5"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div
-                              className="text-[9px] font-bold uppercase text-[var(--accent-navy)]"
-                              style={{ fontFamily: 'var(--font-mono)' }}
-                            >
-                              {STAFF_SLOT_LABELS[slot]}
-                            </div>
-                            <div
-                              className="text-[12px] font-bold uppercase text-[var(--ink-primary)] leading-tight"
-                              style={{ fontFamily: 'var(--font-display)' }}
-                            >
-                              {currentOfficer.name}
-                            </div>
-                            <div className="mt-0.5 text-[10.5px] leading-snug text-[var(--status-good)]">
-                              + {currentOfficer.buffSummary}
-                            </div>
-                            <div className="text-[10.5px] leading-snug text-[var(--accent-crimson)]">
-                              − {currentOfficer.nerfSummary}
-                            </div>
-                          </div>
-                        </div>
-
-                        {altOfficer !== undefined && !isConfirming && (
-                          <button
-                            type="button"
-                            disabled={!canSwapStaff}
-                            onClick={() => setConfirmSwapSlot(slot)}
-                            className="min-h-[44px] w-full px-2 bg-[var(--bg-card)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase text-[var(--ink-primary)] cursor-pointer hover:bg-[var(--bg-map-land)] disabled:opacity-45 disabled:cursor-not-allowed"
+                        <CommanderPortrait
+                          portraitId={currentOfficer.portraitId}
+                          alt={currentOfficer.name}
+                          size={40}
+                          className="shrink-0 mt-0.5"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="text-[9px] font-bold uppercase text-[var(--accent-navy)]"
                             style={{ fontFamily: 'var(--font-mono)' }}
                           >
-                            {canSwapStaff
-                              ? `SWAP → ${altOfficer.name.toUpperCase()}`
-                              : `SWAP LOCKED UNTIL T${String(nextStaffSwapTurn)}`}
-                          </button>
-                        )}
-
-                        {altOfficer !== undefined && isConfirming && (
-                          <div className="bg-[var(--bg-card)] border border-[var(--accent-crimson)] rounded-[2px] p-2 flex flex-col gap-1.5">
-                            <div className="flex items-start gap-2">
-                              <CommanderPortrait
-                                portraitId={altOfficer.portraitId}
-                                alt={altOfficer.name}
-                                size={32}
-                                className="shrink-0"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  className="text-[11px] font-bold uppercase text-[var(--ink-primary)]"
-                                  style={{ fontFamily: 'var(--font-display)' }}
-                                >
-                                  APPOINT {altOfficer.name}
-                                </div>
-                                <div className="text-[10px] text-[var(--status-good)] leading-snug">
-                                  + {altOfficer.buffSummary}
-                                </div>
-                                <div className="text-[10px] text-[var(--accent-crimson)] leading-snug">
-                                  − {altOfficer.nerfSummary}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setConfirmSwapSlot(null)}
-                                className="min-h-[44px] px-2 bg-[var(--bg-paper)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase text-[var(--ink-primary)] cursor-pointer"
-                                style={{ fontFamily: 'var(--font-mono)' }}
-                              >
-                                CANCEL
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canSwapStaff}
-                                onClick={() => {
-                                  const ok = dispatchWithFeedback(
-                                    {
-                                      type: 'REPLACE_STAFF',
-                                      side: 'allies',
-                                      slot,
-                                      optionId: altOfficer.id,
-                                    },
-                                    `Appointed ${altOfficer.name} to ${STAFF_SLOT_LABELS[slot]}.`,
-                                  );
-                                  if (ok) {
-                                    setConfirmSwapSlot(null);
-                                  }
-                                }}
-                                className="min-h-[44px] px-2 bg-[var(--accent-crimson)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[9.5px] font-bold uppercase cursor-pointer disabled:opacity-45"
-                                style={{ fontFamily: 'var(--font-mono)' }}
-                              >
-                                CONFIRM SWAP
-                              </button>
-                            </div>
+                            {STAFF_SLOT_LABELS[slot]}
                           </div>
-                        )}
+                          <div
+                            className="text-[12.5px] font-bold uppercase text-[var(--ink-primary)] leading-tight"
+                            style={{ fontFamily: 'var(--font-display)' }}
+                          >
+                            {currentOfficer.name}
+                          </div>
+                          <p className="mt-0.5 text-[10.5px] leading-snug text-[var(--ink-secondary)]">
+                            {currentOfficer.buffSummary}
+                          </p>
+                        </div>
                       </article>
                     );
                   })}

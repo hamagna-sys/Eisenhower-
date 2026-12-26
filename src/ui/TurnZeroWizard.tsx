@@ -1,6 +1,6 @@
 // Turn 0 Setup Wizard — Option C Editorial Military Atlas.
-// 3-step SHAEF onboarding (1. General Staff -> 2. Overlord Launch Order -> 3. Review & Launch)
-// with Resume Saved Campaign card and collapsible JSON save import.
+// 2-step SHAEF onboarding (1. Overlord Launch Order -> 2. Review & Launch)
+// with Resume Saved Campaign card, collapsible JSON save import, and the fixed historical SHAEF Command Staff roster.
 // Strictly ZERO numeric Trust meters, gauges, progress bars, or raw Trust scores.
 
 import { useRef, useState } from 'react';
@@ -9,17 +9,10 @@ import type {
   LandingSite,
   LaunchDate,
   OverlordPlan,
-  StaffOfficerDef,
-  StaffSelection,
   StaffSlotKey,
 } from '../engine/types.ts';
 import type { TurnZeroConfig } from '../engine/turnLoop.ts';
-import {
-  STAFF_SLOTS,
-  getStaffOfficer,
-  getStaffOptionsForSlot,
-  isValidStaffSelection,
-} from '../data/staffRoster.ts';
+import { STAFF_SLOTS, getStaffOfficer } from '../data/staffRoster.ts';
 import { FiveStarRing } from './UnitInsignia.tsx';
 import { CommanderPortrait } from './CommanderPortrait.tsx';
 import type { SavedCampaignSummary } from './saveStorage.ts';
@@ -31,7 +24,7 @@ export interface TurnZeroWizardProps {
   readonly onImportSaveJson: (json: string) => { readonly ok: boolean; readonly error?: string };
 }
 
-type WizardStep = 1 | 2 | 3;
+type WizardStep = 1 | 2;
 
 const DEFAULT_SEED = 19440606 as const;
 const DEFAULT_SEED_TEXT = '19440606' as const;
@@ -64,7 +57,7 @@ interface StaffSlotHeader {
 
 const STAFF_SLOT_HEADERS: Readonly<Record<StaffSlotKey, StaffSlotHeader>> = {
   cos: { code: 'CoS', title: 'Chief of Staff' },
-  g1_personnel: { code: 'G-1', title: 'Personnel' },
+  g1_personnel: { code: 'DEP', title: 'Deputy Supreme Commander' },
   g2_intel: { code: 'G-2', title: 'Intelligence' },
   g3_ops: { code: 'G-3', title: 'Operations' },
   g4_logistics: { code: 'G-4', title: 'Logistics' },
@@ -167,27 +160,6 @@ function formatLandingSiteLabel(site: LandingSite): string {
   return spec?.name ?? site.toUpperCase();
 }
 
-function isHistoricalStaff(staff: StaffSelection): boolean {
-  return STAFF_SLOTS.every((slot) => staff[slot] === HISTORICAL_DEFAULT_STAFF[slot]);
-}
-
-function applyStaffChoice(prev: StaffSelection, officer: StaffOfficerDef): StaffSelection {
-  switch (officer.slot) {
-    case 'cos':
-      return { ...prev, cos: officer.id as StaffSelection['cos'] };
-    case 'g1_personnel':
-      return { ...prev, g1_personnel: officer.id as StaffSelection['g1_personnel'] };
-    case 'g2_intel':
-      return { ...prev, g2_intel: officer.id as StaffSelection['g2_intel'] };
-    case 'g3_ops':
-      return { ...prev, g3_ops: officer.id as StaffSelection['g3_ops'] };
-    case 'g4_logistics':
-      return { ...prev, g4_logistics: officer.id as StaffSelection['g4_logistics'] };
-    case 'g5_civilAffairs':
-      return { ...prev, g5_civilAffairs: officer.id as StaffSelection['g5_civilAffairs'] };
-  }
-}
-
 function resolveSeedInput(raw: string): number | string {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
@@ -209,7 +181,6 @@ export function TurnZeroWizard({
   onImportSaveJson,
 }: TurnZeroWizardProps) {
   const [step, setStep] = useState<WizardStep>(1);
-  const [staff, setStaff] = useState<StaffSelection>(() => ({ ...HISTORICAL_DEFAULT_STAFF }));
   const [overlordPlan, setOverlordPlan] = useState<OverlordPlan>({
     landingSite: 'normandy',
     commitDragoon: true,
@@ -231,14 +202,6 @@ export function TurnZeroWizard({
     }
   };
 
-  const handleApplyHistoricalStaff = () => {
-    setStaff({ ...HISTORICAL_DEFAULT_STAFF });
-  };
-
-  const handleSelectOfficer = (officer: StaffOfficerDef) => {
-    setStaff((prev) => applyStaffChoice(prev, officer));
-  };
-
   const handleImportSubmit = () => {
     const trimmed = importText.trim();
     if (trimmed.length === 0) {
@@ -256,18 +219,14 @@ export function TurnZeroWizard({
   };
 
   const handleLaunch = () => {
-    const finalStaff: StaffSelection = isValidStaffSelection(staff)
-      ? { ...staff }
-      : { ...HISTORICAL_DEFAULT_STAFF };
     const config: TurnZeroConfig = {
       overlordPlan: { ...overlordPlan },
-      staff: finalStaff,
+      staff: { ...HISTORICAL_DEFAULT_STAFF },
       seed: resolveSeedInput(seedText),
     };
     onLaunchCampaign(config);
   };
 
-  const historicalActive = isHistoricalStaff(staff);
   const selectedSiteSpec =
     LANDING_SITE_SPECS.find((s) => s.id === overlordPlan.landingSite) ??
     ({
@@ -327,16 +286,15 @@ export function TurnZeroWizard({
           </div>
         </header>
 
-        {/* 3-Step Navigation Strip */}
+        {/* 2-Step Navigation Strip */}
         <nav
           aria-label="Turn 0 Setup Steps"
-          className="shrink-0 grid grid-cols-3 bg-[var(--bg-paper)] border-b-[1.5px] border-[var(--ink-primary)]"
+          className="shrink-0 grid grid-cols-2 bg-[var(--bg-paper)] border-b-[1.5px] border-[var(--ink-primary)]"
         >
           {(
             [
-              { num: 1 as const, label: '1. STAFF' },
-              { num: 2 as const, label: '2. OVERLORD' },
-              { num: 3 as const, label: '3. LAUNCH' },
+              { num: 1 as const, label: '1. OVERLORD PLAN' },
+              { num: 2 as const, label: '2. SHAEF & LAUNCH' },
             ] as const
           ).map((item, idx) => {
             const active = step === item.num;
@@ -348,7 +306,7 @@ export function TurnZeroWizard({
                 onClick={() => goToStep(item.num)}
                 aria-current={active ? 'step' : undefined}
                 className={`min-h-[44px] min-w-[44px] px-1 flex items-center justify-center gap-1 text-[11px] min-[360px]:text-[12px] font-bold uppercase tracking-[0.04em] cursor-pointer transition-colors ${
-                  idx < 2 ? 'border-r border-[var(--border-hairline)]' : ''
+                  idx < 1 ? 'border-r border-[var(--border-hairline)]' : ''
                 } ${
                   active
                     ? 'bg-[var(--bg-card)] text-[var(--ink-primary)] border-b-[3px] border-b-[var(--accent-crimson)]'
@@ -502,189 +460,9 @@ export function TurnZeroWizard({
             </section>
           )}
 
-          {/* STEP 1: SHAEF General Staff Selection */}
+          {/* STEP 1: Overlord Launch Order */}
           {step === 1 && (
-            <section aria-label="Step 1: SHAEF General Staff" className="flex flex-col gap-2.5">
-              <div className="flex items-baseline justify-between gap-2 border-b-[1.5px] border-[var(--ink-primary)] pb-1">
-                <h2
-                  className="text-[15px] font-bold uppercase tracking-[0.04em] text-[var(--ink-primary)]"
-                  style={{ fontFamily: 'var(--font-display)' }}
-                >
-                  SHAEF GENERAL STAFF (6 SLOTS)
-                </h2>
-                <span
-                  className="text-[9.5px] font-bold uppercase text-[var(--ink-secondary)] shrink-0"
-                  style={{ fontFamily: 'var(--font-mono)' }}
-                >
-                  {historicalActive ? 'HISTORICAL' : 'CUSTOMIZED'}
-                </span>
-              </div>
-
-              <p className="text-[12px] leading-snug text-[var(--ink-secondary)]">
-                Select one officer per staff section. Every appointment carries a concrete
-                operational advantage and a real strategic trade-off.
-              </p>
-
-              {/* Prominent 1-Tap Historical Default Button */}
-              <button
-                type="button"
-                onClick={handleApplyHistoricalStaff}
-                className={`w-full min-h-[48px] px-3 py-2 border-[1.5px] rounded-[2px] flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
-                  historicalActive
-                    ? 'bg-[var(--accent-navy)] text-[#FAF7F0] border-[var(--ink-primary)]'
-                    : 'bg-[var(--bg-card)] text-[var(--ink-primary)] border-[var(--ink-primary)] hover:bg-[var(--bg-map-land)]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div
-                    className="text-[13px] font-bold uppercase tracking-[0.04em]"
-                    style={{ fontFamily: 'var(--font-display)' }}
-                  >
-                    1-TAP HISTORICAL DEFAULT
-                  </div>
-                  <div
-                    className={`text-[10px] leading-tight mt-0.5 ${
-                      historicalActive ? 'text-[#FAF7F0]/85' : 'text-[var(--ink-secondary)]'
-                    }`}
-                    style={{ fontFamily: 'var(--font-mono)' }}
-                  >
-                    Bedell Smith • Balanced Pool • Strong • Bull • Lee • Grasett
-                  </div>
-                </div>
-                <span
-                  className={`shrink-0 px-1.5 py-0.5 rounded-[2px] border text-[9.5px] font-bold uppercase ${
-                    historicalActive
-                      ? 'bg-[#FAF7F0] text-[var(--accent-navy)] border-[#FAF7F0]'
-                      : 'bg-[var(--bg-paper)] text-[var(--accent-navy)] border-[var(--accent-navy)]'
-                  }`}
-                  style={{ fontFamily: 'var(--font-mono)' }}
-                >
-                  {historicalActive ? 'ACTIVE' : 'APPLY'}
-                </span>
-              </button>
-
-              {/* 6 Staff Slots */}
-              <div className="flex flex-col gap-2.5">
-                {STAFF_SLOTS.map((slotKey) => {
-                  const header = STAFF_SLOT_HEADERS[slotKey];
-                  const options = getStaffOptionsForSlot(slotKey);
-                  const chosenId = staff[slotKey];
-
-                  return (
-                    <div
-                      key={slotKey}
-                      className="bg-[var(--bg-card)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] overflow-hidden"
-                    >
-                      <div className="px-2.5 py-1.5 bg-[var(--ink-primary)] text-[#FAF7F0] flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="px-1.5 py-0.5 bg-[var(--accent-crimson)] text-[#FAF7F0] rounded-[2px] text-[9.5px] font-bold uppercase shrink-0"
-                            style={{ fontFamily: 'var(--font-mono)' }}
-                          >
-                            {header.code}
-                          </span>
-                          <span
-                            className="text-[12.5px] font-bold uppercase tracking-[0.04em] truncate"
-                            style={{ fontFamily: 'var(--font-display)' }}
-                          >
-                            {header.title}
-                          </span>
-                        </div>
-                        <span
-                          className="text-[9.5px] uppercase text-[#FAF7F0]/80 shrink-0"
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          OPT {options.find((o) => o.id === chosenId)?.option ?? 'A'}
-                        </span>
-                      </div>
-
-                      <div className="p-2 flex flex-col gap-2">
-                        {options.map((officer) => {
-                          const selected = chosenId === officer.id;
-                          return (
-                            <button
-                              key={officer.id}
-                              type="button"
-                              onClick={() => handleSelectOfficer(officer)}
-                              aria-pressed={selected}
-                              className={`w-full min-h-[44px] p-2 rounded-[2px] text-left cursor-pointer transition-colors flex items-start gap-2.5 ${
-                                selected
-                                  ? 'bg-[var(--bg-paper)] border-[1.5px] border-[var(--accent-navy)] border-l-[4px] border-l-[var(--accent-navy)]'
-                                  : 'bg-[var(--bg-card)] border border-[var(--border-hairline)] hover:border-[var(--ink-primary)]'
-                              }`}
-                            >
-                              <CommanderPortrait
-                                portraitId={officer.portraitId}
-                                alt={officer.name}
-                                size={44}
-                                className="shrink-0 mt-0.5"
-                              />
-                              <div className="min-w-0 flex-1 flex flex-col gap-1">
-                                <div className="flex items-center flex-wrap gap-1">
-                                  <span
-                                    className="text-[9.5px] font-bold uppercase px-1 py-0.5 bg-[var(--bg-map-land)] border border-[var(--ink-primary)] rounded-[2px] text-[var(--ink-primary)]"
-                                    style={{ fontFamily: 'var(--font-mono)' }}
-                                  >
-                                    OPT {officer.option}
-                                  </span>
-                                  {officer.historicalDefault && (
-                                    <span
-                                      className="text-[9px] font-bold uppercase px-1 py-0.5 bg-[var(--bg-card)] border border-[var(--accent-navy)] rounded-[2px] text-[var(--accent-navy)]"
-                                      style={{ fontFamily: 'var(--font-mono)' }}
-                                    >
-                                      HISTORICAL
-                                    </span>
-                                  )}
-                                  {selected && (
-                                    <span
-                                      className="ml-auto text-[9px] font-bold uppercase px-1.5 py-0.5 bg-[var(--accent-navy)] text-[#FAF7F0] rounded-[2px]"
-                                      style={{ fontFamily: 'var(--font-mono)' }}
-                                    >
-                                      SELECTED
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="leading-tight">
-                                  <div
-                                    className="text-[13.5px] font-bold uppercase tracking-[0.02em] text-[var(--ink-primary)] break-words"
-                                    style={{ fontFamily: 'var(--font-display)' }}
-                                  >
-                                    {officer.name}
-                                  </div>
-                                  <div
-                                    className="text-[10px] text-[var(--ink-secondary)]"
-                                    style={{ fontFamily: 'var(--font-mono)' }}
-                                  >
-                                    {officer.roleTitle}
-                                  </div>
-                                </div>
-
-                                <div className="flex flex-col gap-0.5 text-[11.5px] leading-snug">
-                                  <p className="text-[var(--status-good)] font-medium break-words">
-                                    <span className="font-bold mr-1">+</span>
-                                    {officer.buffSummary}
-                                  </p>
-                                  <p className="text-[var(--accent-crimson)] font-medium break-words">
-                                    <span className="font-bold mr-1">−</span>
-                                    {officer.nerfSummary}
-                                  </p>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* STEP 2: Overlord Launch Order */}
-          {step === 2 && (
-            <section aria-label="Step 2: Overlord Launch Order" className="flex flex-col gap-3">
+            <section aria-label="Step 1: Overlord Launch Order" className="flex flex-col gap-3">
               {/* A. Primary Landing Site */}
               <div className="flex flex-col gap-2">
                 <div className="flex items-baseline justify-between gap-2 border-b-[1.5px] border-[var(--ink-primary)] pb-1">
@@ -1007,10 +785,10 @@ export function TurnZeroWizard({
             </section>
           )}
 
-          {/* STEP 3: Operation Order Review & Launch */}
-          {step === 3 && (
+          {/* STEP 2: Operation Order Review & Launch */}
+          {step === 2 && (
             <section
-              aria-label="Step 3: Operation Order Review and Launch"
+              aria-label="Step 2: Operation Order Review and Launch"
               className="flex flex-col gap-3"
             >
               {/* SHAEF Directive Header Stamp */}
@@ -1061,7 +839,7 @@ export function TurnZeroWizard({
 
                     <button
                       type="button"
-                      onClick={() => goToStep(2)}
+                      onClick={() => goToStep(1)}
                       className="min-h-[44px] min-w-[44px] px-2.5 bg-[var(--bg-paper)] border border-[var(--ink-primary)] rounded-[2px] text-[10px] font-bold uppercase text-[var(--accent-navy)] cursor-pointer shrink-0 hover:bg-[var(--bg-map-land)]"
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
@@ -1112,31 +890,27 @@ export function TurnZeroWizard({
                 </div>
               </div>
 
-              {/* Chosen SHAEF General Staff Dossier */}
+              {/* Historical SHAEF Command Staff Roster (Fixed, Read-Only) */}
               <div className="bg-[var(--bg-card)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] overflow-hidden">
                 <div className="px-2.5 py-1.5 bg-[var(--bg-paper)] border-b-[1.5px] border-[var(--ink-primary)] flex items-center justify-between gap-2">
-                  <div>
-                    <h2
-                      className="text-[13.5px] font-bold uppercase tracking-[0.04em] text-[var(--ink-primary)]"
-                      style={{ fontFamily: 'var(--font-display)' }}
-                    >
-                      SHAEF GENERAL STAFF ({historicalActive ? 'HISTORICAL' : 'CUSTOM'})
-                    </h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => goToStep(1)}
-                    className="min-h-[44px] min-w-[44px] px-2.5 bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] text-[10px] font-bold uppercase text-[var(--accent-navy)] cursor-pointer shrink-0 hover:bg-[var(--bg-map-land)]"
+                  <h2
+                    className="text-[13.5px] font-bold uppercase tracking-[0.04em] text-[var(--ink-primary)]"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    SHAEF COMMAND STAFF
+                  </h2>
+                  <span
+                    className="px-1.5 py-0.5 bg-[var(--bg-card)] border border-[var(--ink-primary)] rounded-[2px] text-[9px] font-bold uppercase text-[var(--accent-navy)] shrink-0"
                     style={{ fontFamily: 'var(--font-mono)' }}
                   >
-                    EDIT
-                  </button>
+                    HISTORICAL HQ
+                  </span>
                 </div>
 
                 <ul className="divide-y divide-[var(--border-hairline)]">
                   {STAFF_SLOTS.map((slotKey) => {
                     const header = STAFF_SLOT_HEADERS[slotKey];
-                    const officer = getStaffOfficer(slotKey, staff[slotKey]);
+                    const officer = getStaffOfficer(slotKey, HISTORICAL_DEFAULT_STAFF[slotKey]);
                     if (officer === undefined) {
                       return null;
                     }
@@ -1145,7 +919,7 @@ export function TurnZeroWizard({
                         <CommanderPortrait
                           portraitId={officer.portraitId}
                           alt={officer.name}
-                          size={36}
+                          size={38}
                           className="shrink-0"
                         />
                         <div className="min-w-0 flex-1 leading-tight">
@@ -1167,8 +941,7 @@ export function TurnZeroWizard({
                             className="mt-0.5 text-[9.5px] text-[var(--ink-secondary)] truncate"
                             style={{ fontFamily: 'var(--font-mono)' }}
                           >
-                            {officer.roleTitle} • OPT {officer.option}
-                            {officer.historicalDefault ? ' • HISTORICAL' : ''}
+                            {officer.roleTitle}
                           </div>
                         </div>
                       </li>
@@ -1197,7 +970,7 @@ export function TurnZeroWizard({
               className="w-full min-h-[48px] px-4 py-2 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[14px] font-bold uppercase tracking-[0.06em] cursor-pointer hover:opacity-95 transition-opacity"
               style={{ fontFamily: 'var(--font-display)' }}
             >
-              NEXT: OVERLORD LAUNCH ORDER →
+              REVIEW SHAEF &amp; LAUNCH →
             </button>
           )}
 
@@ -1206,27 +979,6 @@ export function TurnZeroWizard({
               <button
                 type="button"
                 onClick={() => goToStep(1)}
-                className="min-h-[48px] min-w-[78px] px-3 py-2 bg-[var(--bg-card)] text-[var(--ink-primary)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[13px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:bg-[var(--bg-map-land)] shrink-0"
-                style={{ fontFamily: 'var(--font-display)' }}
-              >
-                ← BACK
-              </button>
-              <button
-                type="button"
-                onClick={() => goToStep(3)}
-                className="flex-1 min-h-[48px] px-3 py-2 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[13.5px] font-bold uppercase tracking-[0.05em] cursor-pointer hover:opacity-95 transition-opacity"
-                style={{ fontFamily: 'var(--font-display)' }}
-              >
-                REVIEW LAUNCH ORDER →
-              </button>
-            </>
-          )}
-
-          {step === 3 && (
-            <>
-              <button
-                type="button"
-                onClick={() => goToStep(2)}
                 className="min-h-[48px] min-w-[78px] px-3 py-2 bg-[var(--bg-card)] text-[var(--ink-primary)] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[13px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:bg-[var(--bg-map-land)] shrink-0"
                 style={{ fontFamily: 'var(--font-display)' }}
               >

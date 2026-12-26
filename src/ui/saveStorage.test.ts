@@ -148,14 +148,7 @@ describe('saveStorage — localStorage persistence & canonical JSON codecs', () 
     const storage = new MemoryStorage();
     assert.equal(peekSavedCampaignSummary(storage), null);
 
-    const customStaff: StaffSelection = {
-      cos: 'cos_hard_charging',
-      g1_personnel: 'g1_veteran',
-      g2_intel: 'g2_ultra',
-      g3_ops: 'g3_spearhead',
-      g4_logistics: 'g4_port_first',
-      g5_civilAffairs: 'g5_total_war',
-    };
+    const historicalStaff: StaffSelection = { ...HISTORICAL_DEFAULT_STAFF };
 
     let state = createCampaignState({
       overlordPlan: {
@@ -163,7 +156,7 @@ describe('saveStorage — localStorage persistence & canonical JSON codecs', () 
         commitDragoon: false,
         launchDate: '1944-06-19',
       },
-      staff: customStaff,
+      staff: historicalStaff,
       seed: 19440619,
     });
 

@@ -380,18 +380,16 @@ describe('3-Bucket Allied Air Model & AI Luftwaffe Hooks', () => {
     // Carpet bombing with 2 wings would leave only 1 strat wing (< 2 lock) -> rejected!
     assert.equal(assignStrategicAirMission(state, 'carpet_bombing', 15, 15, 2).ok, false);
 
-    // Carpet bombing with 1 wing succeeds -> leaves 2 strat wings; g2_strong gives +9 fatigue
-    state.staff.g2_intel = 'g2_strong';
+    // Carpet bombing with 1 wing succeeds -> leaves 2 strat wings; applies base +10 fatigue (no G-2 staff modifier)
     assert.equal(assignStrategicAirMission(state, 'carpet_bombing', 15, 15, 1).ok, true);
     assert.equal(getHex(state.hexes, 15, 15)?.carpetBombedTurn, state.turn);
-    assert.equal(axisDiv.fatigue, 19); // 10 + 9
+    assert.equal(axisDiv.fatigue, 20); // 10 + 10
     assert.equal(state.airStrategicBombingWings, 2);
 
-    // Verify g2_ultra carpet bombing gives +10 fatigue
+    // Second carpet bombing adds another +10 fatigue
     state.bomberAutonomyLockTurns = 0;
-    state.staff.g2_intel = 'g2_ultra';
     assert.equal(assignStrategicAirMission(state, 'carpet_bombing', 15, 15, 1).ok, true);
-    assert.equal(axisDiv.fatigue, 29); // 19 + 10
+    assert.equal(axisDiv.fatigue, 30); // 20 + 10
 
     // Rail interdiction & airborne supply cover
     state.airWingsTotal = 10;
@@ -590,23 +588,21 @@ describe('Living HQ Policies: Shipping Mix, 5 Requisitions, Transfers, Commander
     assert.equal(usCorps.crisisAuthorizedTransfer, true);
     assert.equal(usCorps.crossNationalTransferTurns, 0);
 
-    // Division transfer: cos_bedell_smith adds +12 fatigue, cos_hard_charging adds +15
-    state.staff.cos = 'cos_bedell_smith';
+    // Division transfer: adds base +15 fatigue with fixed neutral staff (no CoS modifier)
     assert.equal(transferDivision(state, 'd_us', 'c_uk').ok, true);
     assert.equal(usDiv.corpsId, 'c_uk');
     assert.equal(usDiv.col, 12);
     assert.equal(usDiv.row, 10);
     assert.equal(usDiv.inTransitTurns, 1);
-    assert.equal(usDiv.fatigue, 22); // 10 + 12
+    assert.equal(usDiv.fatigue, 25); // 10 + 15
 
-    // Second transfer with cos_hard_charging after transit completes
+    // Second transfer after transit completes also adds base +15 fatigue
     usDiv.inTransitTurns = 0;
-    state.staff.cos = 'cos_hard_charging';
     assert.equal(transferDivision(state, 'd_us', 'c_us').ok, true);
-    assert.equal(usDiv.fatigue, 37); // 22 + 15
+    assert.equal(usDiv.fatigue, 40); // 25 + 15
   });
 
-  it('executes Commander Flight 1/1, delays distant overcast/snow visits (>6 road hops), applies CoS drift & Press Posture', () => {
+  it('executes Commander Flight 1/1, delays distant overcast/snow visits (>6 road hops), keeps neutral staff drift & applies Press Posture', () => {
     const state = makeState({ weather: 'overcast' });
     // Build a 5-hex road chain east from Caen (9,13) to (14,13) -> within 6 hops
     for (let col = 9; col <= 14; col += 1) {
@@ -644,15 +640,14 @@ describe('Living HQ Policies: Shipping Mix, 5 Requisitions, Transfers, Commander
     state.corps = [nearCorps, farCorps, adjAxis];
 
     // Near corps (5 road hops <= 6) resolves immediately even in overcast!
-    state.staff.cos = 'cos_hard_charging';
     const montyBefore = state.hiddenRelationships.commanders.montgomery.trustLevel;
     const visitNear = executeCommanderVisit(state, { kind: 'frontline_corps', corpsId: 'c_near' });
     assert.equal(visitNear.ok, true);
     assert.equal(nearDiv.fatigue, 20); // 35 - 15
     assert.equal(adjAxis.revealedToPlayer, true);
     assert.equal(adjAxis.revealedTurnsRemaining, 2);
-    // Unvisited Monty suffered -2 drift under cos_hard_charging
-    assert.equal(state.hiddenRelationships.commanders.montgomery.trustLevel, montyBefore - 2);
+    // Neutral historical staff imposes zero unvisited commander drift
+    assert.equal(state.hiddenRelationships.commanders.montgomery.trustLevel, montyBefore);
     // 1/1 limit rejects second visit on same turn
     assert.equal(executeCommanderVisit(state, { kind: 'rear_hq', stakeholder: 'washington' }).ok, false);
 
@@ -666,7 +661,6 @@ describe('Living HQ Policies: Shipping Mix, 5 Requisitions, Transfers, Commander
     // Resolving pending visit next turn grants +10 Monty Trust & armyGroupVisitBonus
     const montyPrePending = state.hiddenRelationships.commanders.montgomery.trustLevel;
     state.commanderVisitUsedThisTurn = false;
-    state.staff.cos = 'cos_bedell_smith';
     const pendingEvents = resolvePendingCommanderVisit(state);
     assert.ok(pendingEvents.some((e) => e.type === 'COMMANDER_VISIT_EXECUTED'));
     assert.equal(state.pendingCommanderVisit, null);
@@ -696,7 +690,7 @@ describe('Living HQ Policies: Shipping Mix, 5 Requisitions, Transfers, Commander
 });
 
 describe('Hidden Relationships, 6 Seeded Corps Command AI Modifiers & Diegetic Climate Cues', () => {
-  it('maps stakeholders accurately, enforces 2x Monty starvation decay under cos_hard_charging, runs 6 deterministic Corps AI checks & emits zero-number cues', () => {
+  it('maps stakeholders accurately, applies standard 1x Monty starvation decay, runs 6 deterministic Corps AI checks & emits zero-number cues', () => {
     const state = makeState();
     const corpsMonty = makeCorps({ id: 'c_uk', armyGroup: 'ag_21uk', nationality: 'UK', posture: 'hold' });
     const corpsBrad = makeCorps({ id: 'c_brad', armyGroup: 'ag_12us', army: '1st_us', nationality: 'US' });
@@ -713,11 +707,10 @@ describe('Hidden Relationships, 6 Seeded Corps Command AI Modifiers & Diegetic C
     assert.equal(getCorpsStakeholder(corpsFrench), 'de_lattre');
     assert.equal(getCorpsStakeholder(corpsAxis), null);
 
-    // 2x Monty decay under cos_hard_charging on fuel_starvation
-    state.staff.cos = 'cos_hard_charging';
+    // Standard 1x Monty decay on fuel_starvation (no staff multiplier)
     const mStart = state.hiddenRelationships.commanders.montgomery.trustLevel;
     adjustStakeholderTrust(state, 'montgomery', -10, { reason: 'fuel_starvation' });
-    assert.equal(state.hiddenRelationships.commanders.montgomery.trustLevel, mStart - 20);
+    assert.equal(state.hiddenRelationships.commanders.montgomery.trustLevel, mStart - 10);
 
     // Determinism of all 6 Corps Command AI checks on identical seed
     const cloneA = structuredClone(state);
@@ -783,12 +776,11 @@ describe('All 14 Reactive Teleprinter Dispatches, Anti-Spam Rules & Zero Trust L
         INITIAL_HIDDEN_RELATIONSHIPS.montgomery.trustLevel + 15,
       );
 
-      // Test reprimand under cos_hard_charging (-36 Monty, +5 Washington)
-      state.staff.cos = 'cos_hard_charging';
+      // Test reprimand under neutral historical staff (standard -18 Monty, +5 Washington)
       assert.equal(applyDispatchReply(state, dispatches[0]!.instanceId, 'reprimand').ok, true);
       assert.equal(
         state.hiddenRelationships.commanders.montgomery.trustLevel,
-        INITIAL_HIDDEN_RELATIONSHIPS.montgomery.trustLevel - 36,
+        INITIAL_HIDDEN_RELATIONSHIPS.montgomery.trustLevel - 18,
       );
       assert.equal(
         state.hiddenRelationships.commanders.washington.trustLevel,
@@ -972,19 +964,18 @@ describe('All 14 Reactive Teleprinter Dispatches, Anti-Spam Rules & Zero Trust L
       allGeneratedMessages.push(storm);
     }
 
-    // #11 ultra_panzer_buildup (Turn 22 early warning ONLY under g2_strong!)
+    // #11 ultra_panzer_buildup (fires when Axis enters winter_counterstroke; no early G-2 staff warning on Turn 22)
     {
-      const stateUltra = makeState({ turn: 22 });
-      stateUltra.staff.g2_intel = 'g2_ultra';
+      const statePreCounterstroke = makeState({ turn: 22 });
       assert.equal(
-        evaluateDispatches(stateUltra, new SeededRNG(11)).dispatches.some(
+        evaluateDispatches(statePreCounterstroke, new SeededRNG(11)).dispatches.some(
           (d) => d.id === 'ultra_panzer_buildup',
         ),
         false,
       );
 
-      const stateStrong = makeState({ turn: 22 });
-      stateStrong.staff.g2_intel = 'g2_strong';
+      const stateCounterstroke = makeState({ turn: 23 });
+      stateCounterstroke.axisInternal.doctrine = 'winter_counterstroke';
       const pzCorps = makeCorps({
         id: 'corps_lviii_pz',
         side: 'axis',
@@ -996,8 +987,8 @@ describe('All 14 Reactive Teleprinter Dispatches, Anti-Spam Rules & Zero Trust L
         revealedToPlayer: false,
         revealedTurnsRemaining: 0,
       });
-      stateStrong.corps = [pzCorps];
-      const { dispatches } = evaluateDispatches(stateStrong, new SeededRNG(11));
+      stateCounterstroke.corps = [pzCorps];
+      const { dispatches } = evaluateDispatches(stateCounterstroke, new SeededRNG(11));
       const ultra = dispatches.find((d) => d.id === 'ultra_panzer_buildup');
       assert.ok(ultra);
       assert.equal(pzCorps.revealedToPlayer, true);
