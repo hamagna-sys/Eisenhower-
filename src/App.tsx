@@ -157,11 +157,11 @@ function formatWeatherShort(weather: WeatherType): string {
 function formatPhaseShort(phase: TurnPhase): string {
   switch (phase) {
     case 'BRIEFING':
-      return 'BRIEF';
+      return 'P1 • BRIEF';
     case 'COMMAND_LOGISTICS':
-      return 'HQ/LOG';
+      return 'P1 • HQ/LOG';
     case 'OPERATIONAL':
-      return 'OPS';
+      return 'P2 • OPS';
     case 'RESOLUTION':
       return 'RES';
     case 'AI_AND_ADVANCE':
@@ -645,14 +645,14 @@ export function App() {
     pickingAirborneDrop !== null ||
     pickingStrategicAir !== null;
 
-  const isInteractivePlayPhase =
+  const isOperationalPhase =
     publicView !== null &&
     publicView.outcome.status === 'in_progress' &&
-    (publicView.phase === 'COMMAND_LOGISTICS' || publicView.phase === 'OPERATIONAL');
+    publicView.phase === 'OPERATIONAL';
 
-  // Live Reachable Movement Hexes (Allied Division OR Allied Corps HQ)
+  // Live Reachable Movement Hexes (Allied Division OR Allied Corps HQ — Phase 2 OPERATIONAL ONLY)
   const reachableHexes = useMemo<ReadonlyMap<string, ReachableHexEntry>>(() => {
-    if (campaignState === null || isAnyHexPickActive || !isInteractivePlayPhase) {
+    if (campaignState === null || isAnyHexPickActive || !isOperationalPhase) {
       return new Map<string, ReachableHexEntry>();
     }
     if (selectedDivisionEntry !== null && selectedDivisionEntry.division.side === 'allies') {
@@ -673,16 +673,16 @@ export function App() {
   }, [
     campaignState,
     isAnyHexPickActive,
-    isInteractivePlayPhase,
+    isOperationalPhase,
     pendingAttackerIds,
     selectedCorps,
     selectedDivisionEntry,
   ]);
 
-  // Live Attackable Adjacent Enemy Hexes for selected Allied Division
+  // Live Attackable Adjacent Enemy Hexes for selected Allied Division (Phase 2 OPERATIONAL ONLY)
   const attackableHexKeys = useMemo<ReadonlySet<string>>(() => {
     const keys = new Set<string>();
-    if (campaignState === null || isAnyHexPickActive || !isInteractivePlayPhase) {
+    if (campaignState === null || isAnyHexPickActive || !isOperationalPhase) {
       return keys;
     }
     if (selectedDivisionEntry === null || selectedDivisionEntry.division.side !== 'allies') {
@@ -712,18 +712,18 @@ export function App() {
   }, [
     campaignState,
     isAnyHexPickActive,
-    isInteractivePlayPhase,
+    isOperationalPhase,
     pendingAttackerIds,
     selectedDivisionEntry,
   ]);
 
-  // Live Combat Odds Preview (supports multi-division converging attacks)
+  // Live Combat Odds Preview (supports multi-division converging attacks — Phase 2 OPERATIONAL ONLY)
   const attackPreview = useMemo<ActiveAttackPreview | null>(() => {
     if (
       campaignState === null ||
       publicView === null ||
       previewDraft === null ||
-      !isInteractivePlayPhase
+      !isOperationalPhase
     ) {
       return null;
     }
@@ -773,7 +773,7 @@ export function App() {
     };
   }, [
     campaignState,
-    isInteractivePlayPhase,
+    isOperationalPhase,
     pendingAttackerIds,
     previewDraft,
     publicView,
@@ -805,14 +805,16 @@ export function App() {
         workingHistory = progressed.orderHistory;
       }
 
-      // Auto-advance COMMAND_LOGISTICS -> OPERATIONAL when player executes an Operational order
+      // STRICT 2-PHASE RULE (V2 #2): Never auto-skip Phase 1 (COMMAND_LOGISTICS) into Phase 2 (OPERATIONAL)
       if (
         workingState.phase === 'COMMAND_LOGISTICS' &&
         OPERATIONAL_ONLY_ORDER_TYPES.has(order.type)
       ) {
-        const progressed = advanceToOperationalIfClear(workingState, workingHistory);
-        workingState = progressed.state;
-        workingHistory = progressed.orderHistory;
+        return {
+          ok: false,
+          error:
+            'Phase 1 (Command & Logistics): Tap BEGIN OPS → to enter the Operational Phase before moving or attacking.',
+        };
       }
 
       const res = applyOrder(workingState, order);
@@ -1264,6 +1266,31 @@ export function App() {
     [dispatchOperationalOrder, handleStartStandingOrderPick],
   );
 
+  const handleAdvanceToOperational = useCallback(() => {
+    if (campaignState === null || publicView === null) return;
+    if (publicView.outcome.status !== 'in_progress') {
+      setActiveModal('theater_summary');
+      return;
+    }
+    if (unresolvedDispatch !== null) {
+      setInspectedCorpsId(null);
+      setActiveModal('sitrep');
+      setStatusNotice('Answer pending SHAEF cable in SITREP before advancing to Operational Phase.');
+      return;
+    }
+    if (campaignState.phase === 'OPERATIONAL') return;
+
+    const ready = advanceToOperationalIfClear(campaignState, orderHistory);
+    setCampaignState(ready.state);
+    setOrderHistory(ready.orderHistory);
+    saveCampaignToStorage(ready.state, ready.orderHistory);
+    setUndoSnapshot(null);
+    clearInteractiveModes();
+    setStatusNotice(
+      `PHASE 2 (OPERATIONAL) • Turn ${String(ready.state.turn)}: Tap units to move or attack, then END TURN.`,
+    );
+  }, [campaignState, clearInteractiveModes, orderHistory, publicView, unresolvedDispatch]);
+
   const handleEndTurn = useCallback(() => {
     if (campaignState === null || publicView === null) return;
     if (publicView.outcome.status !== 'in_progress') {
@@ -1274,6 +1301,10 @@ export function App() {
       setInspectedCorpsId(null);
       setActiveModal('sitrep');
       setStatusNotice('Answer pending SHAEF dispatch in SITREP before ending turn.');
+      return;
+    }
+    if (campaignState.phase !== 'OPERATIONAL') {
+      handleAdvanceToOperational();
       return;
     }
 
@@ -1661,13 +1692,25 @@ export function App() {
                         className="text-[10px] text-[var(--ink-secondary)] leading-tight min-w-0 flex-1"
                         style={{ fontFamily: 'var(--font-mono)' }}
                       >
-                        {isQueuedAtk
-                          ? 'Committed to queued attack.'
-                          : remainingMp <= 0 && attackableHexKeys.size === 0
-                            ? 'No movement remaining this turn.'
-                            : 'Tap blue hex to move, red hex to attack.'}
+                        {!isOperationalPhase
+                          ? 'Phase 1 (HQ/Log): Enter Operational Phase to move or attack.'
+                          : isQueuedAtk
+                            ? 'Committed to queued attack.'
+                            : remainingMp <= 0 && attackableHexKeys.size === 0
+                              ? 'No movement remaining this turn.'
+                              : 'Tap blue hex to move, red hex to attack.'}
                       </span>
                       <div className="flex items-center gap-1 shrink-0">
+                        {!isOperationalPhase && (
+                          <button
+                            type="button"
+                            onClick={handleAdvanceToOperational}
+                            className="min-h-[44px] min-w-[44px] px-2 bg-[var(--accent-navy)] text-[#FAF7F0] border-[1.5px] border-[var(--ink-primary)] rounded-[2px] text-[10px] font-bold uppercase cursor-pointer hover:brightness-110"
+                            style={{ fontFamily: 'var(--font-mono)' }}
+                          >
+                            BEGIN OPS →
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -1978,18 +2021,29 @@ export function App() {
             <span>SUPPLY</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleEndTurn}
-            className="min-h-[44px] px-1 flex flex-col items-center justify-center bg-[var(--accent-crimson)] text-[#FAF7F0] text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:brightness-110 transition-all"
-            style={{ fontFamily: 'var(--font-mono)' }}
-          >
-            <span>
-              {publicView.pendingAttacks.length > 0
-                ? `END (${String(publicView.pendingAttacks.length)})`
-                : 'END TURN'}
-            </span>
-          </button>
+          {isOperationalPhase ? (
+            <button
+              type="button"
+              onClick={handleEndTurn}
+              className="min-h-[44px] px-1 flex flex-col items-center justify-center bg-[var(--accent-crimson)] text-[#FAF7F0] text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:brightness-110 transition-all"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              <span>
+                {publicView.pendingAttacks.length > 0
+                  ? `END (${String(publicView.pendingAttacks.length)})`
+                  : 'END TURN'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleAdvanceToOperational}
+              className="min-h-[44px] px-1 flex flex-col items-center justify-center bg-[var(--accent-navy)] text-[#FAF7F0] text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer hover:brightness-110 transition-all"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              <span>BEGIN OPS →</span>
+            </button>
+          )}
         </nav>
 
         {/* ------------------------------------------------------------------ */}

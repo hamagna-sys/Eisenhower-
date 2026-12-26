@@ -133,10 +133,10 @@ const LANDING_SITE_NAMES: Readonly<Record<LandingSite, string>> = {
 };
 
 const LANDING_SITE_COORDS: Readonly<Record<LandingSite, HexCoord>> = {
-  normandy: { col: 10, row: 15 },
-  pas_de_calais: { col: 15, row: 10 },
-  brittany: { col: 5, row: 17 },
-  flanders: { col: 17, row: 9 },
+  normandy: { col: 9, row: 13 },
+  pas_de_calais: { col: 14, row: 8 },
+  brittany: { col: 4, row: 18 },
+  flanders: { col: 16, row: 7 },
 };
 
 const LANDING_SITE_OPENING_OBJECTIVE: Readonly<Record<LandingSite, string>> = {
